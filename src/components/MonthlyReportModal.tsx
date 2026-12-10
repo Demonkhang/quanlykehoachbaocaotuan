@@ -1558,7 +1558,32 @@ export const MonthlyReportModal: React.FC<MonthlyReportModalProps> = ({
               </span>
               <button
                 type="button"
-                onClick={() => window.print()}
+                onClick={() => {
+                  const paper = document.getElementById('monthly-report-a4-paper');
+                  if (!paper) {
+                    window.print();
+                    return;
+                  }
+                  const frame = document.createElement('iframe');
+                  frame.style.position = 'fixed';
+                  frame.style.right = '0';
+                  frame.style.bottom = '0';
+                  frame.style.width = '0';
+                  frame.style.height = '0';
+                  frame.style.border = 'none';
+                  document.body.appendChild(frame);
+                  const doc = frame.contentWindow?.document;
+                  if (doc) {
+                    doc.open();
+                    doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>Báo Cáo Tháng</title><style>@page{size:A4 portrait;margin:20mm 15mm 20mm 25mm;}body{font-family:'Times New Roman',Times,serif;font-size:13pt;line-height:1.45;color:#000;background:#fff;margin:0;}table{width:100%;border-collapse:collapse;}th,td{border:1px solid #000;padding:4px 6px;}</style></head><body>${paper.innerHTML}</body></html>`);
+                    doc.close();
+                    setTimeout(() => {
+                      frame.contentWindow?.focus();
+                      frame.contentWindow?.print();
+                      setTimeout(() => { try { document.body.removeChild(frame); } catch {} }, 1000);
+                    }, 250);
+                  }
+                }}
                 className="px-3 py-1 bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 rounded-lg font-bold flex items-center gap-1.5 cursor-pointer"
               >
                 <Printer className="w-3.5 h-3.5" />
@@ -1568,6 +1593,7 @@ export const MonthlyReportModal: React.FC<MonthlyReportModalProps> = ({
 
             {/* TỜ GIẤY A4 CHUẨN */}
             <div
+              id="monthly-report-a4-paper"
               className="w-full max-w-[210mm] bg-white text-black shadow-2xl rounded-xs p-6 sm:p-[20mm_15mm_20mm_25mm] text-[13pt] leading-[1.45]"
               style={{ fontFamily: "'Times New Roman', Times, serif" }}
             >

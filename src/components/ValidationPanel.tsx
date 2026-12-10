@@ -14,9 +14,11 @@ export const ValidationPanel: React.FC<ValidationPanelProps> = ({
   table1
 }) => {
   const [isMobileExpanded, setIsMobileExpanded] = useState<boolean>(false);
-  const completedCount = table1.filter(t => t.tien_do === 'Hoàn thành').length;
+  const completedCount = table1.filter(t => (t.tien_do || '').toLowerCase().includes('hoàn thành')).length;
   const totalCount = table1.length;
   const completionPercent = totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0;
+  const criticalCount = errors.filter(e => e.type === 'error').length;
+  const warningCount = errors.filter(e => e.type !== 'error').length;
 
   return (
     <>
@@ -28,9 +30,23 @@ export const ValidationPanel: React.FC<ValidationPanelProps> = ({
             <AlertTriangle className="w-5 h-5 text-red-600" />
             <span>Kiểm tra dữ liệu</span>
           </h3>
-          <span className="bg-red-600 text-white px-2 py-0.5 rounded-full text-xs font-bold">
-            {errors.length} lỗi
-          </span>
+          <div className="flex items-center gap-1.5">
+            {criticalCount > 0 && (
+              <span className="bg-red-600 text-white px-2 py-0.5 rounded-full text-[11px] font-bold">
+                {criticalCount} lỗi
+              </span>
+            )}
+            {warningCount > 0 && (
+              <span className="bg-amber-500 text-slate-950 px-2 py-0.5 rounded-full text-[11px] font-bold">
+                {warningCount} nhắc nhở
+              </span>
+            )}
+            {errors.length === 0 && (
+              <span className="bg-emerald-600 text-white px-2 py-0.5 rounded-full text-[11px] font-bold">
+                Đạt
+              </span>
+            )}
+          </div>
         </div>
 
         {/* Danh sách thẻ lỗi */}

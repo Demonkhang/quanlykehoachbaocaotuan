@@ -8,6 +8,7 @@ import {
 import { ExcelImportModal } from './ExcelImportModal';
 import { TaskTreeViewer } from './TaskTreeViewer';
 import {
+  authFetch,
   fetchStandaloneTasks,
   fetchAccountsByPosition,
   createStandaloneTaskApi,
@@ -477,15 +478,15 @@ export const StandaloneTaskKanbanModal: React.FC<StandaloneTaskKanbanModalProps>
     formData.append('file', file);
 
     try {
-      const res = await fetch('/api/upload-evidence', {
+      const res = await authFetch('/api/upload-evidence', {
         method: 'POST',
         body: formData
       });
       const data = await res.json();
       if (data.success) {
-        setProofFileUrl(data.fileUrl);
+        setProofFileUrl(data.file?.url || data.fileUrl || '');
       } else {
-        alert('Tải file thất bại');
+        alert(data.error || 'Tải file thất bại');
       }
     } catch (err) {
       console.error('File upload err:', err);

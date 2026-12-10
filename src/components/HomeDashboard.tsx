@@ -9,8 +9,10 @@ import {
 import { UserProfile } from './LoginModal';
 import { DepartmentItem, AdminAccount } from './AdminPanelModal';
 import { TaskTable1, TaskTable2 } from '../utils/reportUtils';
-import { fetchStandaloneTasks, fetchAdminAccounts, fetchReportHistory } from '../services/api';
+import { fetchStandaloneTasks, fetchDirectoryAccounts, fetchReportHistory } from '../services/api';
 import { DocumentMetaBadges, decodeHtmlEntities, parseDocumentMeta } from './DocumentMetaBadges';
+import { WeeklyTrendChart } from './WeeklyTrendChart';
+import { WeatherClockWidget } from './WeatherClockWidget';
 
 export interface UnifiedTask {
   id: string;
@@ -147,7 +149,7 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
           isAdmin ? undefined : currentUser?.department_id,
           isAdmin ? undefined : currentUser?.id
         ),
-        isManager ? fetchAdminAccounts() : Promise.resolve({ accounts: [] })
+        isManager ? fetchDirectoryAccounts() : Promise.resolve({ accounts: [] })
       ]);
 
       if (standaloneRes && standaloneRes.tasks) {
@@ -680,9 +682,20 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
               Soạn Báo Cáo Tuần
               <ArrowRight className="w-4 h-4" />
             </button>
+            <div className="hidden xl:block">
+              <WeatherClockWidget />
+            </div>
           </div>
         </div>
       </div>
+
+      {isLoading && (
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-4 mb-6">
+          {[1, 2, 3, 4, 5].map((i) => (
+            <div key={i} className="h-28 rounded-2xl bg-slate-200/70 dark:bg-slate-800/70 animate-pulse" />
+          ))}
+        </div>
+      )}
 
       {/* 2. OMNI SEARCH & HIERARCHICAL FILTERS TOOLBAR */}
       <div className="mb-6 bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 shadow-sm border border-slate-200 dark:border-slate-800 transition-colors">
@@ -925,9 +938,9 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
             <div className="flex items-center justify-between mb-4">
               <h3 className="font-extrabold text-sm uppercase tracking-wide text-slate-800 dark:text-slate-100 flex items-center gap-2">
                 <PieChart className="w-4 h-4 text-blue-500" />
-                Tỷ Lệ Giải Quyết & Tồn Đọng
+                Tỷ Lệ Giải Quyết &amp; Tồn Đọng
               </h3>
-              <span className="text-[11px] font-semibold text-slate-400">SVG Donut Chart</span>
+              <span className="text-[11px] font-semibold text-slate-400">{stats.total} nhiệm vụ</span>
             </div>
 
             {stats.total === 0 ? (
@@ -975,6 +988,17 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
                         strokeWidth="4"
                         strokeDasharray={`${stats.inProgressPercent}, 100`}
                         strokeDashoffset={`-${stats.resolvedPercent + stats.backlogPercent}`}
+                        className="transition-all duration-700 ease-out"
+                      />
+                    )}
+                    {stats.storePercent > 0 && (
+                      <path
+                        d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
+                        fill="none"
+                        stroke="#a855f7"
+                        strokeWidth="4"
+                        strokeDasharray={`${stats.storePercent}, 100`}
+                        strokeDashoffset={`-${stats.resolvedPercent + stats.backlogPercent + stats.inProgressPercent}`}
                         className="transition-all duration-700 ease-out"
                       />
                     )}
@@ -1178,17 +1202,21 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
 
               {/* Personal Task Week Selector */}
               <div className="mt-2.5 flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
-                <span className="text-[11px] font-extrabold text-blue-300 dark:text-blue-400 flex items-center gap-1">
-                  <Calendar className="w-3 h-3 text-amber-400" />
+                <span className={`text-[11px] font-extrabold flex items-center gap-1 ${mainTab === 'PERSONAL' ? 'text-blue-200' : 'text-slate-600 dark:text-blue-400'}`}>
+                  <Calendar className="w-3 h-3 text-amber-500" />
                   Hiển thị:
                 </span>
                 <select
                   value={personalWeekMode}
                   onChange={(e) => setPersonalWeekMode(e.target.value as 'CURRENT_WEEK' | 'ALL')}
-                  className="bg-slate-950/80 text-amber-300 text-xs font-black px-2.5 py-1 rounded-xl border border-amber-400/40 focus:outline-none focus:ring-2 focus:ring-amber-400 cursor-pointer shadow-sm"
+                  className={`text-xs font-bold px-2.5 py-1 rounded-xl border focus:outline-none focus:ring-2 focus:ring-amber-400 cursor-pointer shadow-xs ${
+                    mainTab === 'PERSONAL'
+                      ? 'bg-slate-950/80 text-amber-300 border-amber-400/40'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-amber-300 border-slate-300 dark:border-slate-700'
+                  }`}
                 >
-                  <option value="CURRENT_WEEK" className="bg-slate-900 text-amber-300">📌 Tuần đó (Tuần {currentWeek || 39})</option>
-                  <option value="ALL" className="bg-slate-900 text-white">🌐 Tất cả các tuần</option>
+                  <option value="CURRENT_WEEK">Tuần hiện tại (Tuần {currentWeek || 42})</option>
+                  <option value="ALL">Tất cả các tuần</option>
                 </select>
               </div>
             </div>
@@ -1228,9 +1256,9 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
               <p className={`text-xs mt-1 ${mainTab === 'DIRECTIVE' ? 'text-purple-200/90' : 'text-slate-500 dark:text-slate-400'}`}>
                 Nhiệm vụ phân công độc lập từ cấp trên (Chỉ xem chi tiết / Cập nhật tiến độ)
               </p>
-              <div className="mt-2.5 flex items-center gap-1.5 text-[11px] font-bold text-purple-200">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-                Chỉ hiển thị công việc giao cho: <strong className="text-white underline">{currentUser?.full_name || 'Acc đăng nhập'}</strong>
+              <div className={`mt-2.5 flex items-center gap-1.5 text-[11px] font-bold ${mainTab === 'DIRECTIVE' ? 'text-purple-200' : 'text-purple-700 dark:text-purple-300'}`}>
+                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                Chỉ hiển thị công việc giao cho: <strong className={mainTab === 'DIRECTIVE' ? 'text-white underline' : 'text-slate-900 dark:text-white underline'}>{currentUser?.full_name || 'Acc đăng nhập'}</strong>
               </div>
             </div>
           </div>
@@ -1241,6 +1269,11 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
             <span className="block text-[10px] uppercase font-extrabold text-slate-400">Công việc</span>
           </div>
         </div>
+      </div>
+
+      {/* 4b. WEEKLY COMPLETION TREND CHART (8 TUẦN GẦN NHẤT) */}
+      <div className="mb-6">
+        <WeeklyTrendChart />
       </div>
 
       {/* 6. TASK DATA TABLE WITH STATUS SUB-TABS & PAGE SIZE CONTROL */}
@@ -1548,7 +1581,7 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
 
       {/* QUICK EDIT MODAL (For personal self-imported tasks) */}
       {editingTask && (
-        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs z-[120] flex items-center justify-center p-4">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-lg w-full p-6 shadow-2xl relative animate-fadeIn">
             <button
               onClick={() => setEditingTask(null)}
@@ -1655,7 +1688,7 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
 
       {/* CONFIRM DELETE MODAL */}
       {deletingTask && (
-        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-xs z-[120] flex items-center justify-center p-4">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-6 shadow-2xl relative animate-fadeIn text-center">
             <div className="w-12 h-12 bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 rounded-2xl flex items-center justify-center mx-auto mb-3 border border-rose-200 dark:border-rose-900">
               <Trash2 className="w-6 h-6" />

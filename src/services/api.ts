@@ -5,9 +5,110 @@ import Docxtemplater from 'docxtemplater';
 import PizZip from 'pizzip';
 import { sortTasksByTime } from '../utils/reportUtils';
 
+const AUTH_TOKEN_KEY = 'weekly_report_auth_token';
+
+export function getAuthToken(): string | null {
+  try {
+    return localStorage.getItem(AUTH_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setAuthToken(token: string | null) {
+  try {
+    if (token) {
+      localStorage.setItem(AUTH_TOKEN_KEY, token);
+    } else {
+      localStorage.removeItem(AUTH_TOKEN_KEY);
+    }
+  } catch {}
+}
+
+export function clearAuthToken() {
+  setAuthToken(null);
+}
+
+export async function authFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
+  const token = getAuthToken();
+  const headers = new Headers(init.headers || {});
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  const res = await fetch(input, {
+    ...init,
+    headers,
+    credentials: 'include'
+  });
+
+  const urlStr = typeof input === 'string' ? input : input.toString();
+  if (res.status === 401 && !urlStr.includes('/api/auth/login') && !urlStr.includes('/api/reports/sign') && !urlStr.includes('/api/user/profile') && !urlStr.includes('/api/user/signature-pin')) {
+    clearAuthToken();
+    try {
+      window.dispatchEvent(new CustomEvent('app:unauthorized'));
+    } catch {}
+  }
+  return res;
+}
+
+export async function loginAccountApi(username: string, password: string) {
+  try {
+    const res = await fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ username, password })
+    });
+    const data = await res.json();
+    if (res.ok && data.success && data.token) {
+      setAuthToken(data.token);
+    }
+    return data;
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Lỗi kết nối máy chủ' };
+  }
+}
+
+export async function logoutAccountApi() {
+  try {
+    await authFetch('/api/auth/logout', { method: 'POST' });
+  } catch {}
+  clearAuthToken();
+}
+
+export async function fetchCurrentSessionApi() {
+  try {
+    const res = await authFetch('/api/auth/me');
+    if (!res.ok) return { success: false };
+    return await res.json();
+  } catch {
+    return { success: false };
+  }
+}
+
+export async function fetchDirectoryAccounts() {
+  try {
+    const res = await authFetch('/api/directory/accounts');
+    if (!res.ok) throw new Error('Không thể tải danh bạ tài khoản');
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, accounts: [], error: err.message };
+  }
+}
+
+export async function fetchDepartmentsApi() {
+  try {
+    const res = await authFetch('/api/departments');
+    if (!res.ok) throw new Error('Không thể tải danh sách phòng ban');
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, departments: [], accounts: [], error: err.message };
+  }
+}
+
 export async function fetchSyncedData() {
   try {
-    const res = await fetch('/api/sync');
+    const res = await authFetch('/api/sync');
     if (!res.ok) throw new Error('Không thể đồng bộ dữ liệu');
     const result = await res.json();
     return result;
@@ -32,7 +133,7 @@ export async function fetchReportDetail(departmentId: string, week: number, year
       url += `&account_id=${accountId}`;
     }
 
-    const res = await fetch(url);
+    const res = await authFetch(url);
     if (!res.ok) {
       const errJson = await res.json().catch(() => ({}));
       throw new Error(errJson.error || 'Không thể tải chi tiết báo cáo');
@@ -50,7 +151,7 @@ export async function fetchReportHistory(departmentId?: string, accountId?: stri
     if (departmentId) url += `department_id=${departmentId}&`;
     if (accountId) url += `account_id=${accountId}`;
 
-    const res = await fetch(url);
+    const res = await authFetch(url);
     if (!res.ok) throw new Error('Không thể tải lịch sử báo cáo');
     return await res.json();
   } catch (err: any) {
@@ -66,7 +167,7 @@ export async function saveReportData(payload: any, accountId?: string) {
       account_id: accountId || payload.metadata?.account_id
     };
 
-    const res = await fetch('/api/reports/save', {
+    const res = await authFetch('/api/reports/save', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
@@ -88,7 +189,7 @@ export async function fetchConsolidatedReportDetail(week: number, year: number, 
     let url = `/api/reports/consolidated/detail?week=${week}&year=${year}`;
     if (departmentId) url += `&department_id=${departmentId}`;
     if (accountId) url += `&account_id=${accountId}`;
-    const res = await fetch(url);
+    const res = await authFetch(url);
     if (!res.ok) throw new Error('Không thể tải báo cáo tổng hợp');
     return await res.json();
   } catch (err: any) {
@@ -99,7 +200,7 @@ export async function fetchConsolidatedReportDetail(week: number, year: number, 
 
 export async function saveConsolidatedReportData(payload: any) {
   try {
-    const res = await fetch('/api/reports/consolidated/save', {
+    const res = await authFetch('/api/reports/consolidated/save', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -115,7 +216,7 @@ export async function saveConsolidatedReportData(payload: any) {
 
 export async function exportConsolidatedWordReport(payload: any) {
   try {
-    const res = await fetch('/api/generate-word-consolidated', {
+    const res = await authFetch('/api/generate-word-consolidated', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -137,7 +238,7 @@ export async function fetchMonthlyReportDetail(month: number, year: number, acco
     let url = `/api/reports/monthly/detail?month=${month}&year=${year}`;
     if (accountId) url += `&account_id=${encodeURIComponent(accountId)}`;
     if (fullName) url += `&full_name=${encodeURIComponent(fullName)}`;
-    const res = await fetch(url);
+    const res = await authFetch(url);
     if (!res.ok) throw new Error('Không thể tải dữ liệu Báo cáo Tháng');
     return await res.json();
   } catch (err: any) {
@@ -148,7 +249,7 @@ export async function fetchMonthlyReportDetail(month: number, year: number, acco
 
 export async function saveMonthlyReportData(payload: any, accountId?: string, departmentId?: string) {
   try {
-    const res = await fetch('/api/reports/monthly/save', {
+    const res = await authFetch('/api/reports/monthly/save', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -168,7 +269,7 @@ export async function saveMonthlyReportData(payload: any, accountId?: string, de
 
 export async function autoAggregateMonthlyReportApi(month: number, year: number) {
   try {
-    const res = await fetch('/api/reports/monthly/auto-aggregate', {
+    const res = await authFetch('/api/reports/monthly/auto-aggregate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ month, year })
@@ -182,7 +283,7 @@ export async function autoAggregateMonthlyReportApi(month: number, year: number)
 
 export async function exportMonthlyWordReport(payload: any) {
   try {
-    const res = await fetch('/api/generate-word-monthly', {
+    const res = await authFetch('/api/generate-word-monthly', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -201,7 +302,7 @@ export async function exportMonthlyWordReport(payload: any) {
 
 export async function fetchMonthlyReportHistory() {
   try {
-    const res = await fetch('/api/reports/monthly/history');
+    const res = await authFetch('/api/reports/monthly/history');
     if (!res.ok) throw new Error('Không thể tải lịch sử Báo cáo Tháng');
     return await res.json();
   } catch (err: any) {
@@ -211,7 +312,7 @@ export async function fetchMonthlyReportHistory() {
 
 export async function shareReportApi(reportId: string, sharedWithAccountId: string, permission: 'VIEW' | 'EDIT', senderAccountId: string) {
   try {
-    const res = await fetch('/api/reports/share', {
+    const res = await authFetch('/api/reports/share', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -229,7 +330,7 @@ export async function shareReportApi(reportId: string, sharedWithAccountId: stri
 
 export async function fetchReportShares(reportId: string) {
   try {
-    const res = await fetch(`/api/reports/shares?report_id=${reportId}`);
+    const res = await authFetch(`/api/reports/shares?report_id=${reportId}`);
     return await res.json();
   } catch (err: any) {
     return { success: false, shares: [] };
@@ -238,7 +339,7 @@ export async function fetchReportShares(reportId: string) {
 
 export async function revokeReportShareApi(shareId: string) {
   try {
-    const res = await fetch(`/api/reports/shares/${shareId}`, { method: 'DELETE' });
+    const res = await authFetch(`/api/reports/shares/${shareId}`, { method: 'DELETE' });
     return await res.json();
   } catch (err: any) {
     return { success: false, error: err.message };
@@ -247,7 +348,7 @@ export async function revokeReportShareApi(shareId: string) {
 
 export async function fetchNotifications(accountId: string) {
   try {
-    const res = await fetch(`/api/notifications?account_id=${accountId}`);
+    const res = await authFetch(`/api/notifications?account_id=${accountId}`);
     return await res.json();
   } catch (err: any) {
     return { success: false, notifications: [], unread_count: 0 };
@@ -256,7 +357,7 @@ export async function fetchNotifications(accountId: string) {
 
 export async function markNotificationReadApi(notificationId?: string, accountId?: string, markAll = false) {
   try {
-    const res = await fetch('/api/notifications/mark-read', {
+    const res = await authFetch('/api/notifications/mark-read', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ notification_id: notificationId, account_id: accountId, mark_all: markAll })
@@ -274,7 +375,7 @@ export async function markNotificationReadApi(notificationId?: string, accountId
 export async function fetchStandaloneTasks(accountId?: string) {
   try {
     const url = accountId ? `/api/standalone-tasks?account_id=${accountId}` : '/api/standalone-tasks';
-    const res = await fetch(url);
+    const res = await authFetch(url);
     if (!res.ok) throw new Error('Không thể tải danh sách nhiệm vụ chung');
     return await res.json();
   } catch (err: any) {
@@ -286,7 +387,7 @@ export async function fetchStandaloneTasks(accountId?: string) {
 export async function fetchAccountsByPosition(positionLevel?: string) {
   try {
     const url = positionLevel ? `/api/standalone-tasks/accounts-by-position?position_level=${positionLevel}` : '/api/standalone-tasks/accounts-by-position';
-    const res = await fetch(url);
+    const res = await authFetch(url);
     if (!res.ok) throw new Error('Không thể tải danh sách tài khoản theo cấp');
     return await res.json();
   } catch (err: any) {
@@ -297,7 +398,7 @@ export async function fetchAccountsByPosition(positionLevel?: string) {
 
 export async function createStandaloneTaskApi(payload: { title: string; description?: string; created_by: string; priority?: string; due_date?: string }) {
   try {
-    const res = await fetch('/api/standalone-tasks', {
+    const res = await authFetch('/api/standalone-tasks', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -310,7 +411,7 @@ export async function createStandaloneTaskApi(payload: { title: string; descript
 
 export async function batchImportStandaloneTasksApi(payload: { tasks: any[]; created_by: string }) {
   try {
-    const res = await fetch('/api/standalone-tasks/batch-import', {
+    const res = await authFetch('/api/standalone-tasks/batch-import', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -324,7 +425,7 @@ export async function batchImportStandaloneTasksApi(payload: { tasks: any[]; cre
 
 export async function assignStandaloneTaskApi(payload: { task_id: string; assigner_id: string; assignee_id: string; target_position_level: string; instruction_note?: string; due_date?: string }) {
   try {
-    const res = await fetch('/api/standalone-tasks/assign', {
+    const res = await authFetch('/api/standalone-tasks/assign', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -337,7 +438,7 @@ export async function assignStandaloneTaskApi(payload: { task_id: string; assign
 
 export async function stageStandaloneTaskAssigneeApi(payload: { task_id: string; assignee_id: string; position_level: string; instruction_note?: string; assigner_id?: string; assigned_date?: string }) {
   try {
-    const res = await fetch('/api/standalone-tasks/stage-assignee', {
+    const res = await authFetch('/api/standalone-tasks/stage-assignee', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -350,7 +451,7 @@ export async function stageStandaloneTaskAssigneeApi(payload: { task_id: string;
 
 export async function bulkStageStandaloneTaskAssigneesApi(payload: { task_ids: string[]; assignee_id: string; position_level: string; instruction_note?: string; assigner_id?: string; assigned_date?: string; due_date?: string }) {
   try {
-    const res = await fetch('/api/standalone-tasks/bulk-stage-assignee', {
+    const res = await authFetch('/api/standalone-tasks/bulk-stage-assignee', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -363,7 +464,7 @@ export async function bulkStageStandaloneTaskAssigneesApi(payload: { task_ids: s
 
 export async function bulkDeleteStandaloneTasksApi(taskIds: string[]) {
   try {
-    const res = await fetch('/api/standalone-tasks/bulk-delete', {
+    const res = await authFetch('/api/standalone-tasks/bulk-delete', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ task_ids: taskIds })
@@ -377,7 +478,7 @@ export async function bulkDeleteStandaloneTasksApi(taskIds: string[]) {
 
 export async function unstageStandaloneTaskAssigneeApi(payload: { task_id: string; assignee_id: string }) {
   try {
-    const res = await fetch('/api/standalone-tasks/unstage-assignee', {
+    const res = await authFetch('/api/standalone-tasks/unstage-assignee', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -390,7 +491,7 @@ export async function unstageStandaloneTaskAssigneeApi(payload: { task_id: strin
 
 export async function dismissStandaloneTaskFromPoolApi(taskId: string) {
   try {
-    const res = await fetch('/api/standalone-tasks/dismiss-pool', {
+    const res = await authFetch('/api/standalone-tasks/dismiss-pool', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id: taskId })
@@ -403,7 +504,7 @@ export async function dismissStandaloneTaskFromPoolApi(taskId: string) {
 
 export async function requestTaskExtensionApi(payload: { task_id: string; requester_id: string; requested_due_date: string; reason: string }) {
   try {
-    const res = await fetch('/api/standalone-tasks/request-extension', {
+    const res = await authFetch('/api/standalone-tasks/request-extension', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -416,7 +517,7 @@ export async function requestTaskExtensionApi(payload: { task_id: string; reques
 
 export async function approveTaskExtensionApi(payload: { extension_id: string; approver_id: string; action: 'APPROVE' | 'REJECT' }) {
   try {
-    const res = await fetch('/api/standalone-tasks/approve-extension', {
+    const res = await authFetch('/api/standalone-tasks/approve-extension', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -429,7 +530,7 @@ export async function approveTaskExtensionApi(payload: { extension_id: string; a
 
 export async function completeStandaloneTaskApi(payload: { task_id: string; account_id: string; completion_proof?: string; proof_file_url?: string }) {
   try {
-    const res = await fetch('/api/standalone-tasks/complete', {
+    const res = await authFetch('/api/standalone-tasks/complete', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -442,7 +543,7 @@ export async function completeStandaloneTaskApi(payload: { task_id: string; acco
 
 export async function deleteStandaloneTaskApi(taskId: string) {
   try {
-    const res = await fetch(`/api/standalone-tasks/${taskId}`, { method: 'DELETE' });
+    const res = await authFetch(`/api/standalone-tasks/${taskId}`, { method: 'DELETE' });
     if (!res.ok) {
       const text = await res.text().catch(() => '');
       return { success: false, error: text || `Lỗi máy chủ (${res.status})` };
@@ -455,7 +556,7 @@ export async function deleteStandaloneTaskApi(taskId: string) {
 
 export async function publishAssignmentPlanApi(assignerId: string) {
   try {
-    const res = await fetch('/api/standalone-tasks/publish-plan', {
+    const res = await authFetch('/api/standalone-tasks/publish-plan', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ assigner_id: assignerId })
@@ -470,7 +571,7 @@ export async function fetchSyncedDirectiveTasks(accountId: string, week?: number
   try {
     let url = `/api/standalone-tasks/synced-directive?account_id=${accountId}`;
     if (week && year) url += `&week=${week}&year=${year}`;
-    const res = await fetch(url);
+    const res = await authFetch(url);
     if (!res.ok) throw new Error('Không thể tải nhiệm vụ chỉ đạo');
     return await res.json();
   } catch (err: any) {
@@ -481,7 +582,7 @@ export async function fetchSyncedDirectiveTasks(accountId: string, week?: number
 
 export async function triggerCarryOver(departmentId: string, currentWeek: number, currentYear: number, accountId: string, selectedTaskIds?: string[]) {
   try {
-    const res = await fetch('/api/reports/carry-over', {
+    const res = await authFetch('/api/reports/carry-over', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -501,7 +602,7 @@ export async function triggerCarryOver(departmentId: string, currentWeek: number
 
 export async function exportWordReport(payload: any) {
   try {
-    const res = await fetch('/api/generate-word', {
+    const res = await authFetch('/api/generate-word', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -1206,7 +1307,7 @@ function createDocxZipTemplate() {
 
 export async function exportPdfReport(payload: any) {
   try {
-    const res = await fetch('/api/generate-pdf', {
+    const res = await authFetch('/api/generate-pdf', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -1324,7 +1425,7 @@ function getFallbackData() {
 
 export async function fetchAdminAccounts() {
   try {
-    const res = await fetch('/api/admin/accounts');
+    const res = await authFetch('/api/admin/accounts');
     if (!res.ok) throw new Error('Không thể tải danh sách tài khoản');
     return await res.json();
   } catch (err: any) {
@@ -1335,7 +1436,7 @@ export async function fetchAdminAccounts() {
 
 export async function createAdminAccount(accountData: any) {
   try {
-    const res = await fetch('/api/admin/accounts', {
+    const res = await authFetch('/api/admin/accounts', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(accountData)
@@ -1349,7 +1450,7 @@ export async function createAdminAccount(accountData: any) {
 
 export async function bulkImportAdminAccountsApi(accounts: any[]) {
   try {
-    const res = await fetch('/api/admin/accounts/bulk-import', {
+    const res = await authFetch('/api/admin/accounts/bulk-import', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ accounts })
@@ -1361,9 +1462,9 @@ export async function bulkImportAdminAccountsApi(accounts: any[]) {
   }
 }
 
-export async function updateUserProfileApi(userId: string, payload: { full_name: string; password?: string }) {
+export async function updateUserProfileApi(userId: string, payload: { full_name: string; password?: string; current_password?: string }) {
   try {
-    const res = await fetch('/api/user/profile', {
+    const res = await authFetch('/api/user/profile', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ userId, ...payload })
@@ -1377,7 +1478,7 @@ export async function updateUserProfileApi(userId: string, payload: { full_name:
 
 export async function updateAdminAccount(id: string, accountData: any) {
   try {
-    const res = await fetch(`/api/admin/accounts/${id}`, {
+    const res = await authFetch(`/api/admin/accounts/${id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(accountData)
@@ -1391,7 +1492,7 @@ export async function updateAdminAccount(id: string, accountData: any) {
 
 export async function toggleAdminAccountStatus(id: string) {
   try {
-    const res = await fetch(`/api/admin/accounts/${id}/toggle-status`, {
+    const res = await authFetch(`/api/admin/accounts/${id}/toggle-status`, {
       method: 'POST'
     });
     return await res.json();
@@ -1403,7 +1504,7 @@ export async function toggleAdminAccountStatus(id: string) {
 
 export async function deleteAdminAccount(id: string) {
   try {
-    const res = await fetch(`/api/admin/accounts/${id}`, {
+    const res = await authFetch(`/api/admin/accounts/${id}`, {
       method: 'DELETE'
     });
     return await res.json();
@@ -1415,7 +1516,7 @@ export async function deleteAdminAccount(id: string) {
 
 export async function createAdminDepartment(deptData: any) {
   try {
-    const res = await fetch('/api/admin/departments', {
+    const res = await authFetch('/api/admin/departments', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(deptData)
@@ -1429,7 +1530,7 @@ export async function createAdminDepartment(deptData: any) {
 
 export async function fetchAdminRoles() {
   try {
-    const res = await fetch('/api/admin/roles');
+    const res = await authFetch('/api/admin/roles');
     if (!res.ok) throw new Error('Không thể tải danh sách vai trò');
     return await res.json();
   } catch (err: any) {
@@ -1440,7 +1541,7 @@ export async function fetchAdminRoles() {
 
 export async function createAdminRole(roleData: any) {
   try {
-    const res = await fetch('/api/admin/roles', {
+    const res = await authFetch('/api/admin/roles', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(roleData)
@@ -1456,7 +1557,7 @@ export async function fetchCandidateTasks(departmentId: string, accountId?: stri
   try {
     let url = `/api/reports/candidate-tasks?department_id=${encodeURIComponent(departmentId)}`;
     if (accountId) url += `&account_id=${encodeURIComponent(accountId)}`;
-    const res = await fetch(url);
+    const res = await authFetch(url);
     if (!res.ok) throw new Error('Không thể lấy danh sách kho nhiệm vụ');
     return await res.json();
   } catch (err: any) {
@@ -1465,12 +1566,12 @@ export async function fetchCandidateTasks(departmentId: string, accountId?: stri
   }
 }
 
-export async function updateSignatureAndPinApi(accountId: string, pinCode: string, signatureUrl: string) {
+export async function updateSignatureAndPinApi(accountId: string, pinCode: string, signatureUrl: string, currentPin?: string) {
   try {
-    const res = await fetch('/api/user/signature-pin', {
+    const res = await authFetch('/api/user/signature-pin', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ account_id: accountId, pin_code: pinCode, signature_url: signatureUrl })
+      body: JSON.stringify({ account_id: accountId, pin_code: pinCode, current_pin: currentPin, signature_url: signatureUrl })
     });
     return await res.json();
   } catch (err: any) {
@@ -1486,7 +1587,7 @@ export async function submitReportForApprovalApi(
   approverSlots?: { to_truong_id?: string; pho_chanh_van_phong_id?: string; chanh_van_phong_id?: string }
 ) {
   try {
-    const res = await fetch('/api/reports/submit-approval', {
+    const res = await authFetch('/api/reports/submit-approval', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1505,7 +1606,7 @@ export async function submitReportForApprovalApi(
 
 export async function fetchPendingReportsApi(accountId: string) {
   try {
-    const res = await fetch(`/api/reports/pending-approval?account_id=${encodeURIComponent(accountId)}`);
+    const res = await authFetch(`/api/reports/pending-approval?account_id=${encodeURIComponent(accountId)}`);
     if (!res.ok) throw new Error('Không thể lấy danh sách báo cáo chờ duyệt');
     return await res.json();
   } catch (err: any) {
@@ -1516,7 +1617,7 @@ export async function fetchPendingReportsApi(accountId: string) {
 
 export async function signReportWithPinApi(reportId: string, accountId: string, pinCode: string, note?: string) {
   try {
-    const res = await fetch('/api/reports/sign', {
+    const res = await authFetch('/api/reports/sign', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ report_id: reportId, account_id: accountId, pin_code: pinCode, note })
@@ -1530,7 +1631,7 @@ export async function signReportWithPinApi(reportId: string, accountId: string, 
 
 export async function fetchReportSignaturesApi(reportId: string) {
   try {
-    const res = await fetch(`/api/reports/signatures?report_id=${encodeURIComponent(reportId)}`);
+    const res = await authFetch(`/api/reports/signatures?report_id=${encodeURIComponent(reportId)}`);
     if (!res.ok) throw new Error('Không thể lấy chữ ký');
     return await res.json();
   } catch (err: any) {
@@ -1541,7 +1642,7 @@ export async function fetchReportSignaturesApi(reportId: string) {
 
 export async function finalizeReportApi(reportId: string, accountId: string) {
   try {
-    const res = await fetch('/api/reports/finalize', {
+    const res = await authFetch('/api/reports/finalize', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ report_id: reportId, account_id: accountId })
@@ -1549,6 +1650,283 @@ export async function finalizeReportApi(reportId: string, accountId: string) {
     return await res.json();
   } catch (err: any) {
     console.error('Lỗi finalizeReportApi:', err);
+    return { success: false, error: err.message };
+  }
+}
+
+export async function rejectReportApi(reportId: string, reason: string) {
+  try {
+    const res = await authFetch('/api/reports/reject', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ report_id: reportId, reason })
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message };
+  }
+}
+
+export async function reopenReportApi(reportId: string, reason = '') {
+  try {
+    const res = await authFetch('/api/reports/reopen', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ report_id: reportId, reason })
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message };
+  }
+}
+
+export async function fetchPendingExtensionsApi() {
+  try {
+    const res = await authFetch('/api/standalone-tasks/pending-extensions');
+    if (!res.ok) return { success: false, extensions: [] };
+    return await res.json();
+  } catch {
+    return { success: false, extensions: [] };
+  }
+}
+
+export async function updateAdminDepartmentApi(id: string, deptData: { name: string; code: string }) {
+  try {
+    const res = await authFetch(`/api/admin/departments/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(deptData)
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message };
+  }
+}
+
+export async function deleteAdminDepartmentApi(id: string) {
+  try {
+    const res = await authFetch(`/api/admin/departments/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message };
+  }
+}
+
+export async function updateAdminRoleApi(id: string, roleData: any) {
+  try {
+    const res = await authFetch(`/api/admin/roles/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(roleData)
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message };
+  }
+}
+
+export async function deleteAdminRoleApi(id: string) {
+  try {
+    const res = await authFetch(`/api/admin/roles/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message };
+  }
+}
+
+export async function fetchRecurringTemplatesApi() {
+  try {
+    const res = await authFetch('/api/recurring-templates');
+    if (!res.ok) return { success: false, templates: [] };
+    return await res.json();
+  } catch {
+    return { success: false, templates: [] };
+  }
+}
+
+export async function createRecurringTemplateApi(payload: any) {
+  try {
+    const res = await authFetch('/api/recurring-templates', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message };
+  }
+}
+
+export async function deleteRecurringTemplateApi(id: string) {
+  try {
+    const res = await authFetch(`/api/recurring-templates/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message };
+  }
+}
+
+export async function fetchReportCommentsApi(reportId: string) {
+  try {
+    const res = await authFetch(`/api/reports/comments?report_id=${encodeURIComponent(reportId)}`);
+    if (!res.ok) return { success: false, comments: [] };
+    return await res.json();
+  } catch {
+    return { success: false, comments: [] };
+  }
+}
+
+export async function addReportCommentApi(reportId: string, content: string, taskId = '') {
+  try {
+    const res = await authFetch('/api/reports/comments', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ report_id: reportId, content, task_id: taskId })
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message };
+  }
+}
+
+export async function deleteReportCommentApi(id: string) {
+  try {
+    const res = await authFetch(`/api/reports/comments/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message };
+  }
+}
+
+export async function fetchSystemSettingsApi() {
+  try {
+    const res = await authFetch('/api/settings');
+    if (!res.ok) return { success: false, settings: {} };
+    return await res.json();
+  } catch {
+    return { success: false, settings: {} };
+  }
+}
+
+export async function updateSystemSettingsApi(settings: Record<string, string>) {
+  try {
+    const res = await authFetch('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ settings })
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message };
+  }
+}
+
+export async function fetchAuditLogsApi(limit = 100, action = '') {
+  try {
+    const q = new URLSearchParams({ limit: String(limit) });
+    if (action) q.set('action', action);
+    const res = await authFetch(`/api/admin/audit-logs?${q.toString()}`);
+    if (!res.ok) return { success: false, logs: [] };
+    return await res.json();
+  } catch {
+    return { success: false, logs: [] };
+  }
+}
+
+export async function fetchWeeklyAnalyticsApi() {
+  try {
+    const res = await authFetch('/api/analytics/weekly-trend');
+    if (!res.ok) return { success: false, trend: [], overdue_standalone_count: 0 };
+    return await res.json();
+  } catch {
+    return { success: false, trend: [], overdue_standalone_count: 0 };
+  }
+}
+
+export async function triggerReminderJobApi() {
+  try {
+    const res = await authFetch('/api/cron/reminders', { method: 'POST' });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message };
+  }
+}
+
+export async function sendExternalNotificationApi(payload: { channel?: string; title?: string; message?: string; report_summary?: string }) {
+  try {
+    const res = await authFetch('/api/notifications/send-external', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message };
+  }
+}
+
+/* ==========================================================================
+   TRỢ LÝ AI GEMINI (BACKEND PROXY)
+   ========================================================================== */
+
+export async function fetchAiStatusApi() {
+  try {
+    const res = await authFetch('/api/ai/status');
+    if (!res.ok) return { success: false, configured: false };
+    return await res.json();
+  } catch {
+    return { success: false, configured: false };
+  }
+}
+
+export async function aiPolishTasksApi(tasks: any[]) {
+  try {
+    const res = await authFetch('/api/ai/polish-tasks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tasks })
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message };
+  }
+}
+
+export async function aiSummarizeReportApi(payload: { mode?: string; metadata?: any; table1?: any[]; table2?: any[] }) {
+  try {
+    const res = await authFetch('/api/ai/summarize-report', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message };
+  }
+}
+
+export async function aiExtractTasksApi(text: string) {
+  try {
+    const res = await authFetch('/api/ai/extract-tasks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text })
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message };
+  }
+}
+
+export async function aiCheckDuplicatesApi(tasks: any[]) {
+  try {
+    const res = await authFetch('/api/ai/check-duplicates', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tasks })
+    });
+    return await res.json();
+  } catch (err: any) {
     return { success: false, error: err.message };
   }
 }

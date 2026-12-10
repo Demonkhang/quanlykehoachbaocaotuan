@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, Send, UserCheck, Shield, ChevronRight, Plus, Trash2, ArrowRight, Sparkles, RefreshCw, UserCheck2, Award, Briefcase } from 'lucide-react';
 import { AdminAccount } from './AdminPanelModal';
-import { fetchAdminAccounts, submitReportForApprovalApi } from '../services/api';
+import { fetchDirectoryAccounts, submitReportForApprovalApi } from '../services/api';
 
 interface ApprovalChainModalProps {
   reportId: string;
@@ -31,7 +31,7 @@ export const ApprovalChainModal: React.FC<ApprovalChainModalProps> = ({
   useEffect(() => {
     const loadAccounts = async () => {
       try {
-        const res = await fetchAdminAccounts();
+        const res = await fetchDirectoryAccounts();
         if (res && res.accounts) {
           // Lọc loại bỏ người gửi
           const filtered = res.accounts.filter(a => a.id !== currentAccountId && a.is_active !== 0);

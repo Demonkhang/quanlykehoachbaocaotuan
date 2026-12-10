@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
-import { Pencil, Plus, Trash2, ClipboardList, ArrowRight, Eye, Edit3, Paperclip, FileCheck, PenTool, Star, Pin, GripVertical, Check, X, Clock, Building2, ChevronDown, User, ShieldCheck, CheckCircle2 } from 'lucide-react';
+import React, { useState, useMemo } from 'react';
+import { Pencil, Plus, Trash2, ClipboardList, ArrowRight, Eye, Edit3, Paperclip, FileCheck, PenTool, Star, Pin, GripVertical, Check, X, Clock, Building2, ChevronDown, User, ShieldCheck, CheckCircle2, Search, Sparkles, Lock, RotateCcw, Bookmark, Unlock } from 'lucide-react';
 import { TaskTable1, TaskTable2, ReportMetadata, processTable1, processTable2, classifyTask, getWeekDates } from '../utils/reportUtils';
 import { DocInspectionStatItem, ConsolidatedReportMetaItem } from './DocInspectionModal';
 import { ConfirmModal, ConfirmModalProps } from './ConfirmModal';
+import { ReportCommentsPanel } from './ReportCommentsPanel';
 
 interface TableEditorProps {
   table1: TaskTable1[];
@@ -28,6 +29,11 @@ interface TableEditorProps {
   setMetadata?: React.Dispatch<React.SetStateAction<ReportMetadata>>;
   currentUser?: any;
   onSaveReport?: () => void;
+  approvalStatus?: string;
+  rejectionReason?: string;
+  onReopenReport?: () => void;
+  onOpenAiAssistant?: () => void;
+  onOpenRecurringLibrary?: () => void;
 }
 
 const getStarredRecurringStorageKey = (deptId?: string) => `kanban_starred_recurring_tasks_${deptId || 'dept_vp'}`;
@@ -196,9 +202,17 @@ export const TableEditor: React.FC<TableEditorProps> = ({
   metadata,
   setMetadata,
   currentUser,
-  onSaveReport
+  onSaveReport,
+  approvalStatus,
+  rejectionReason,
+  onReopenReport,
+  onOpenAiAssistant,
+  onOpenRecurringLibrary
 }) => {
   const [confirmModalConfig, setConfirmModalConfig] = useState<ConfirmModalProps | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [progressFilter, setProgressFilter] = useState<'ALL' | 'DONE' | 'IN_PROGRESS' | 'LATE'>('ALL');
+  const [categoryFilter, setCategoryFilter] = useState<'ALL' | 'Thường xuyên' | 'Đột xuất'>('ALL');
 
   // Custom progress inline editing state
   const [editingCustomProgressId, setEditingCustomProgressId] = useState<string | null>(null);
@@ -1325,15 +1339,39 @@ export const TableEditor: React.FC<TableEditorProps> = ({
   // Phân loại dữ liệu theo view đang chọn
   const isConsolidated = reportType === 'CONSOLIDATED_OFFICE';
 
-  // Lấy dữ liệu riêng cho từng team
-  const vtTable1 = table1.filter(t => (t.team_code || 'VAN_THU') === 'VAN_THU');
-  const cdsTable1 = table1.filter(t => t.team_code === 'CDS');
-  const vtTable2 = table2.filter(t => (t.team_code || 'VAN_THU') === 'VAN_THU');
-  const cdsTable2 = table2.filter(t => t.team_code === 'CDS');
+  // Lấy dữ liệu riêng cho từng team (có lọc trực tiếp)
+  const matchesSearch = (text?: string, extra?: string) => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (text || '').toLowerCase().includes(q) || (extra || '').toLowerCase().includes(q);
+  };
+
+  const matchesTable1Filters = (t: TaskTable1) => {
+    if (!matchesSearch(t.noi_dung, `${t.trien_khai || ''} ${t.san_pham || ''} ${t.thoi_gian || ''}`)) return false;
+    if (categoryFilter !== 'ALL' && t.nhom !== categoryFilter) return false;
+    if (progressFilter === 'DONE') return (t.tien_do || '').toLowerCase().includes('hoàn thành');
+    if (progressFilter === 'LATE') return (t.tien_do || '').toLowerCase().includes('trễ');
+    if (progressFilter === 'IN_PROGRESS') return !(t.tien_do || '').toLowerCase().includes('hoàn thành');
+    return true;
+  };
+
+  const matchesTable2Filters = (t: TaskTable2) => {
+    if (!matchesSearch(t.noi_dung, `${t.san_pham_du_kien || ''} ${t.thoi_gian_du_kien || ''}`)) return false;
+    if (categoryFilter !== 'ALL' && t.nhom !== categoryFilter) return false;
+    return true;
+  };
+
+  const filteredAllTable1 = useMemo(() => table1.filter(matchesTable1Filters), [table1, searchQuery, progressFilter, categoryFilter]);
+  const filteredAllTable2 = useMemo(() => table2.filter(matchesTable2Filters), [table2, searchQuery, categoryFilter]);
+
+  const vtTable1 = filteredAllTable1.filter(t => (t.team_code || 'VAN_THU') === 'VAN_THU');
+  const cdsTable1 = filteredAllTable1.filter(t => t.team_code === 'CDS');
+  const vtTable2 = filteredAllTable2.filter(t => (t.team_code || 'VAN_THU') === 'VAN_THU');
+  const cdsTable2 = filteredAllTable2.filter(t => t.team_code === 'CDS');
 
   // Processed data cho các góc nhìn
-  const p1_single = processTable1(table1);
-  const p2_single = processTable2(table2);
+  const p1_single = processTable1(filteredAllTable1);
+  const p2_single = processTable2(filteredAllTable2);
 
   const p1_vt = processTable1(vtTable1);
   const p1_cds = processTable1(cdsTable1);
@@ -1342,31 +1380,158 @@ export const TableEditor: React.FC<TableEditorProps> = ({
 
   // Chọn bộ data để render nếu đang ở mode ĐƠN hoặc MODE NHẬP RIÊNG
   const activeTable1 = isConsolidated
-    ? (activeTeamCode === 'VAN_THU' ? vtTable1 : activeTeamCode === 'CDS' ? cdsTable1 : table1)
-    : table1;
+    ? (activeTeamCode === 'VAN_THU' ? vtTable1 : activeTeamCode === 'CDS' ? cdsTable1 : filteredAllTable1)
+    : filteredAllTable1;
   const activeTable2 = isConsolidated
-    ? (activeTeamCode === 'VAN_THU' ? vtTable2 : activeTeamCode === 'CDS' ? cdsTable2 : table2)
-    : table2;
+    ? (activeTeamCode === 'VAN_THU' ? vtTable2 : activeTeamCode === 'CDS' ? cdsTable2 : filteredAllTable2)
+    : filteredAllTable2;
 
   const p1_active = processTable1(activeTable1);
   const p2_active = processTable2(activeTable2);
 
-  // Danh sách 6 phòng ban mặc định cho Mục III Thể thức
+  // Danh sách 6 phòng ban mặc định với số liệu 0 (không hardcode số liệu giả)
   const defaultDeptStatsList: DocInspectionStatItem[] = [
-    { department_name: 'Văn phòng', total_checked: 5, error_count: 0, total_pages: 8 },
-    { department_name: 'Phòng Kế hoạch Tài chính', total_checked: 20, error_count: 0, total_pages: 26 },
-    { department_name: 'Phòng Quản lý Dự án', total_checked: 9, error_count: 7, total_pages: 27 },
-    { department_name: 'Phòng Giám sát Khu liên hợp', total_checked: 2, error_count: 0, total_pages: 6 },
-    { department_name: 'Phòng Giám sát Khối lượng', total_checked: 2, error_count: 0, total_pages: 4 },
-    { department_name: 'Phòng Kiểm tra Môi trường', total_checked: 26, error_count: 7, total_pages: 39 }
+    { department_name: 'Văn phòng', total_checked: 0, error_count: 0, total_pages: 0 },
+    { department_name: 'Phòng Kế hoạch Tài chính', total_checked: 0, error_count: 0, total_pages: 0 },
+    { department_name: 'Phòng Quản lý Dự án', total_checked: 0, error_count: 0, total_pages: 0 },
+    { department_name: 'Phòng Giám sát Khu liên hợp', total_checked: 0, error_count: 0, total_pages: 0 },
+    { department_name: 'Phòng Giám sát Khối lượng', total_checked: 0, error_count: 0, total_pages: 0 },
+    { department_name: 'Phòng Kiểm tra Môi trường', total_checked: 0, error_count: 0, total_pages: 0 }
   ];
 
   const activeStatsList = docInspectionStats && docInspectionStats.length > 0
     ? docInspectionStats
     : defaultDeptStatsList;
 
+  const hasActiveFilter = Boolean(searchQuery.trim() || progressFilter !== 'ALL' || categoryFilter !== 'ALL');
+
   return (
-    <section className="col-span-12 lg:col-span-9 h-full min-h-0 overflow-y-auto p-3 sm:p-4 md:p-6 bg-[#f9f9ff] dark:bg-slate-900 space-y-4 sm:space-y-6 scroll-smooth pb-28 lg:pb-36 transition-colors duration-300">
+    <section className="col-span-12 lg:col-span-9 h-full min-h-0 overflow-y-auto p-3 sm:p-4 md:p-6 bg-[#f9f9ff] dark:bg-slate-950 space-y-4 sm:space-y-5 scroll-smooth pb-28 lg:pb-36 transition-colors duration-300">
+
+      {/* Banner Khóa Phê Duyệt / Chỉ Xem / Trả Lại Chỉnh Sửa */}
+      {approvalStatus === 'APPROVED' && (
+        <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/80 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-emerald-800 dark:text-emerald-200 text-xs">
+            <Lock className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+            <span>
+              <strong>Báo cáo đã được Phê duyệt chính thức</strong> và đang ở chế độ khóa bảo vệ nội dung.
+            </span>
+          </div>
+          {currentUser?.role === 'ADMIN' && onReopenReport && (
+            <button
+              type="button"
+              onClick={onReopenReport}
+              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Unlock className="w-3.5 h-3.5" />
+              <span>Mở khóa (Admin)</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {approvalStatus === 'RETURNED' && rejectionReason && (
+        <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/80 flex items-start gap-2.5 text-rose-800 dark:text-rose-200 text-xs">
+          <RotateCcw className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400 mt-0.5" />
+          <div>
+            <div className="font-bold">Báo cáo đã được Lãnh đạo trả lại để chỉnh sửa:</div>
+            <p className="mt-0.5 opacity-95">“{rejectionReason}”</p>
+          </div>
+        </div>
+      )}
+
+      {isReadOnly && approvalStatus !== 'APPROVED' && (
+        <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 flex items-center gap-2 text-amber-800 dark:text-amber-200 text-xs font-medium">
+          <Eye className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+          <span>Bạn đang mở báo cáo ở chế độ <strong>Chỉ Xem (VIEW)</strong>. Mọi ô nhập liệu đều đã được khóa.</span>
+        </div>
+      )}
+
+      {/* Thanh Tìm kiếm, Lọc nhanh & Công cụ thông minh trong Editor */}
+      <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-2.5 sm:p-3 flex flex-wrap items-center justify-between gap-2.5 shadow-xs">
+        <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
+          <div className="relative flex-1 min-w-[180px] max-w-xs">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Tìm nhiệm vụ, sản phẩm..."
+              className="w-full pl-8 pr-7 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 outline-none"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          <select
+            value={progressFilter}
+            onChange={(e) => setProgressFilter(e.target.value as any)}
+            className="px-2.5 py-1.5 text-xs font-medium rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 outline-none cursor-pointer"
+          >
+            <option value="ALL">Tất cả tiến độ</option>
+            <option value="DONE">Đã hoàn thành</option>
+            <option value="IN_PROGRESS">Đang / Chưa thực hiện</option>
+            <option value="LATE">Hoàn thành trễ</option>
+          </select>
+
+          <select
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value as any)}
+            className="px-2.5 py-1.5 text-xs font-medium rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 outline-none cursor-pointer"
+          >
+            <option value="ALL">Mọi nhóm việc</option>
+            <option value="Thường xuyên">Thường xuyên</option>
+            <option value="Đột xuất">Đột xuất</option>
+          </select>
+
+          {hasActiveFilter && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery('');
+                setProgressFilter('ALL');
+                setCategoryFilter('ALL');
+              }}
+              className="px-2.5 py-1.5 text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 rounded-lg cursor-pointer"
+            >
+              Đặt lại ({filteredAllTable1.length}/{table1.length})
+            </button>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          {!isReadOnly && onOpenRecurringLibrary && (
+            <button
+              type="button"
+              onClick={onOpenRecurringLibrary}
+              className="px-2.5 py-1.5 rounded-lg text-xs font-bold border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50 inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <Bookmark className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Thư viện mẫu</span>
+            </button>
+          )}
+          {!isReadOnly && onOpenAiAssistant && (
+            <button
+              type="button"
+              onClick={onOpenAiAssistant}
+              className="px-3 py-1.5 rounded-lg text-xs font-bold bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 text-white inline-flex items-center gap-1.5 cursor-pointer shadow-xs transition-all"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Trợ lý AI</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Khối nội dung bảng được bảo vệ chặt bởi fieldset disabled khi isReadOnly */}
+      <fieldset disabled={isReadOnly} className="min-w-0 space-y-4 sm:space-y-6 border-0 p-0 m-0">
 
       {/* Banner thông báo chế độ Form */}
       {isConsolidated ? (
@@ -2659,6 +2824,16 @@ export const TableEditor: React.FC<TableEditorProps> = ({
             </div>
           </div>
         </div>
+      )}
+      </fieldset>
+
+      {/* Khung Ghi chú & Trao đổi trên báo cáo */}
+      {metadata?.report_id && currentUser?.id && (
+        <ReportCommentsPanel
+          reportId={metadata.report_id}
+          currentUserId={currentUser.id}
+          isAdmin={currentUser.role === 'ADMIN'}
+        />
       )}
 
       {/* KHOẢNG ĐỆM AN TOÀN CHÂN TRANG ĐẢM BẢO CUỘN MƯỢT MÀ KHÔNG BỊ THANH TRẠNG THÁI CHE */}

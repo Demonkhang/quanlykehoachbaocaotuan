@@ -6,9 +6,12 @@ import { DocInspectionStatItem, ConsolidatedReportMetaItem } from './DocInspecti
 export interface ReportSignatureItem {
   id?: string;
   report_id?: string;
-  account_id: string;
-  account_name: string;
+  account_id?: string;
+  signer_account_id?: string;
+  account_name?: string;
+  signer_name?: string;
   position_level?: string;
+  signer_position?: string;
   department_name?: string;
   signature_url?: string;
   signed_at: string;
@@ -30,6 +33,8 @@ interface PreviewModalProps {
   consolidatedMeta?: ConsolidatedReportMetaItem;
   reportSignatures?: ReportSignatureItem[];
   onOpenDigitalSignature?: () => void;
+  currentAccountId?: string;
+  onFinalizeReportSuccess?: () => void;
 }
 
 export const PreviewModal: React.FC<PreviewModalProps> = ({
@@ -65,14 +70,14 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
   const p2_vt = processTable2(vtTable2);
   const p2_cds = processTable2(cdsTable2);
 
-  // Danh sách 6 phòng ban cố định cho Mục III Thể thức
+  // Danh sách 6 phòng ban mặc định với số liệu 0 khi chưa nhập (tránh rò rỉ số liệu mẫu giả)
   const defaultDeptStats = [
-    { department_name: 'Văn phòng', total_checked: 1, error_count: 0 },
-    { department_name: 'Phòng Kế hoạch Tài chính', total_checked: 12, error_count: 0 },
-    { department_name: 'Phòng Quản lý Dự án', total_checked: 11, error_count: 4 },
-    { department_name: 'Phòng Giám sát Khu liên hợp', total_checked: 5, error_count: 1 },
+    { department_name: 'Văn phòng', total_checked: 0, error_count: 0 },
+    { department_name: 'Phòng Kế hoạch Tài chính', total_checked: 0, error_count: 0 },
+    { department_name: 'Phòng Quản lý Dự án', total_checked: 0, error_count: 0 },
+    { department_name: 'Phòng Giám sát Khu liên hợp', total_checked: 0, error_count: 0 },
     { department_name: 'Phòng Giám sát Khối lượng', total_checked: 0, error_count: 0 },
-    { department_name: 'Phòng Kiểm tra Môi trường', total_checked: 11, error_count: 2 }
+    { department_name: 'Phòng Kiểm tra Môi trường', total_checked: 0, error_count: 0 }
   ];
 
   const activeStats = docInspectionStats && docInspectionStats.length > 0
@@ -251,20 +256,25 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
     }, 250);
   };
 
-  const renderSignatureStamp = (signerName?: string) => {
-    if (!signerName || !reportSignatures || reportSignatures.length === 0) return null;
-    const sig = reportSignatures.find(s => 
-      (s.account_name && signerName && s.account_name.toLowerCase().includes(signerName.toLowerCase())) ||
-      (s.account_name && signerName && signerName.toLowerCase().includes(s.account_name.toLowerCase()))
-    );
+  const renderSignatureStamp = (signerName?: string, signerAccountId?: string) => {
+    if ((!signerName && !signerAccountId) || !reportSignatures || reportSignatures.length === 0) return null;
+    const validSigs = reportSignatures.filter((s) => s.status !== 'REJECTED');
+    const sig = validSigs.find((s) => {
+      const sId = s.signer_account_id || s.account_id;
+      if (signerAccountId && sId && sId === signerAccountId) return true;
+      const sName = (s.signer_name || s.account_name || '').toLowerCase().trim();
+      const target = (signerName || '').toLowerCase().trim();
+      return Boolean(sName && target && (sName === target || sName.includes(target) || target.includes(sName)));
+    });
     if (!sig) return null;
+    const displayName = sig.signer_name || sig.account_name || signerName || '';
 
     return (
       <div className="my-1 flex flex-col items-center justify-center">
         {sig.signature_url ? (
           <img src={sig.signature_url} alt="Chữ ký tay" className="h-14 object-contain drop-shadow-xs" />
         ) : (
-          <div className="font-extrabold italic text-blue-900 text-sm">{sig.account_name}</div>
+          <div className="font-extrabold italic text-blue-900 text-sm">{displayName}</div>
         )}
         <div className="mt-0.5 border border-emerald-600 bg-emerald-50 text-emerald-900 px-2 py-0.5 rounded text-[8.5pt] font-sans font-bold flex flex-col items-center leading-tight">
           <span className="text-emerald-700 font-extrabold flex items-center gap-1">
@@ -328,7 +338,7 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
               </span>
             </div>
             <span className="text-[10px] bg-emerald-800/80 px-2 py-0.5 rounded font-mono font-bold">
-              XÁC THỰC AN TOÀN SA-256
+              XÁC THỰC AN TOÀN SHA-256
             </span>
           </div>
         )}
@@ -347,11 +357,9 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({
                   <td style={{ width: '45%', border: 'none', verticalAlign: 'top', textAlign: 'center', padding: 0 }}>
                     <div className="text-center text-[12pt] leading-tight">
                       <div className="uppercase font-normal">
-                        <span className="whitespace-nowrap">BAN QUẢN LÝ CÁC KHU LIÊN HỢP</span>
-                        <br />
-                        <span className="whitespace-nowrap">XỬ LÝ CHẤT THẢI THÀNH PHỐ</span>
+                        {metadata.co_quan_cap_tren || 'BAN QUẢN LÝ CÁC KHU LIÊN HỢP XỬ LÝ CHẤT THẢI THÀNH PHỐ'}
                       </div>
-                      <div className="font-bold uppercase text-[12pt] mt-0.5">VĂN PHÒNG</div>
+                      <div className="font-bold uppercase text-[12pt] mt-0.5">{metadata.don_vi || 'VĂN PHÒNG'}</div>
                       <div className="w-28 h-[1px] bg-black mx-auto mt-1" />
                     </div>
                   </td>

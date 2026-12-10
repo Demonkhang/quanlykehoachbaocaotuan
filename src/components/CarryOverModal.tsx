@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Sparkles, AlertCircle, RefreshCw, Repeat, Clock, Calendar, CheckSquare, Square, Layers, Folder, ShieldCheck } from 'lucide-react';
 import { TaskTable1, TaskTable2 } from '../utils/reportUtils';
+import { getNextIsoWeek } from '../utils/weekUtils';
 import { UserProfile } from './LoginModal';
 
 interface CarryOverModalProps {
@@ -87,8 +88,9 @@ export function CarryOverModal({
 
   if (!isOpen) return null;
 
-  const targetWeek = sourceWeek + 1;
-  const targetYear = sourceYear;
+  const nextIso = getNextIsoWeek(sourceWeek, sourceYear);
+  const targetWeek = nextIso.week;
+  const targetYear = nextIso.year;
 
   const getFormLabel = () => {
     if (reportType === 'CONSOLIDATED_OFFICE') {

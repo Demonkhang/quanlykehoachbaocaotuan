@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Share2, Users, Eye, Edit3, Trash2, Shield, CheckCircle2, AlertCircle, X } from 'lucide-react';
-import { shareReportApi, fetchReportShares, revokeReportShareApi, fetchAdminAccounts } from '../services/api';
+import { shareReportApi, fetchReportShares, revokeReportShareApi, fetchDirectoryAccounts } from '../services/api';
 
 interface ShareReportModalProps {
   isOpen: boolean;
@@ -52,7 +52,7 @@ export const ShareReportModal: React.FC<ShareReportModalProps> = ({
     setLoading(true);
     try {
       // Fetch accounts list from admin API
-      const accsRes = await fetchAdminAccounts();
+      const accsRes = await fetchDirectoryAccounts();
       if (accsRes && accsRes.accounts) {
         // Filter out current user
         const otherAccs = accsRes.accounts.filter((a: any) => a.id !== currentUser.id && a.is_active !== 0);

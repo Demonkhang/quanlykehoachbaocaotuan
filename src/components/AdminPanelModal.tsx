@@ -383,8 +383,8 @@ export function AdminPanelModal({ isOpen, onClose, departments, onRefreshData }:
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-5xl max-h-[90vh] flex flex-col overflow-hidden text-slate-800">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-4">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl w-full max-w-5xl max-h-[90vh] flex flex-col overflow-hidden text-slate-800 dark:text-slate-100">
         
         {/* HEADER */}
         <div className="bg-[#003d75] text-white px-6 py-4 flex items-center justify-between shrink-0">
@@ -408,7 +408,7 @@ export function AdminPanelModal({ isOpen, onClose, departments, onRefreshData }:
         </div>
 
         {/* NAVIGATION TABS */}
-        <div className="border-b border-slate-200 bg-slate-50 px-6 flex gap-2 shrink-0">
+        <div className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 px-6 flex gap-2 shrink-0 overflow-x-auto">
           <button
             onClick={() => setActiveTab('accounts')}
             className={`py-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition-colors cursor-pointer ${
@@ -505,11 +505,11 @@ export function AdminPanelModal({ isOpen, onClose, departments, onRefreshData }:
                       {editingAccountId ? 'Mật khẩu mới (Để trống nếu giữ nguyên)' : 'Mật khẩu khởi tạo'}
                     </label>
                     <input
-                      type="text"
+                      type="password"
                       value={newPassword}
                       onChange={(e) => setNewPassword(e.target.value)}
-                      placeholder={editingAccountId ? 'Nhập nếu muốn đổi MK...' : 'Mật khẩu'}
-                      className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-[#005dac]"
+                      placeholder={editingAccountId ? 'Nhập nếu muốn đổi MK...' : 'Mật khẩu khởi tạo'}
+                      className="w-full px-3 py-1.5 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white rounded-lg outline-none focus:ring-2 focus:ring-[#005dac]"
                       required={!editingAccountId}
                     />
                   </div>

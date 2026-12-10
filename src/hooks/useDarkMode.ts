@@ -1,28 +1,6 @@
-import { useState, useEffect } from 'react';
+import { useTheme } from '../context/ThemeContext';
 
 export function useDarkMode() {
-  const [isDarkMode, setIsDarkMode] = useState<boolean>(() => {
-    const savedTheme = localStorage.getItem('theme');
-    if (savedTheme) {
-      return savedTheme === 'dark';
-    }
-    return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-  });
-
-  useEffect(() => {
-    const root = document.documentElement;
-    if (isDarkMode) {
-      root.classList.add('dark');
-      localStorage.setItem('theme', 'dark');
-    } else {
-      root.classList.remove('dark');
-      localStorage.setItem('theme', 'light');
-    }
-  }, [isDarkMode]);
-
-  const toggleDarkMode = () => {
-    setIsDarkMode(prev => !prev);
-  };
-
-  return { isDarkMode, toggleDarkMode };
+  const { isDark, toggleDark, themeMode, setThemeMode, cycleThemeMode } = useTheme();
+  return { isDark, toggleDark, themeMode, setThemeMode, cycleThemeMode };
 }

@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { UserCheck, Lock, ShieldCheck, ArrowRight, AlertCircle, LogOut, RefreshCw, CheckCircle2, User, KeyRound, Sparkles, Building2, Shield } from 'lucide-react';
+import { UserCheck, Lock, ShieldCheck, ArrowRight, AlertCircle, LogOut, RefreshCw, CheckCircle2, User, KeyRound, Sparkles, Building2, Shield, Eye, EyeOff } from 'lucide-react';
+import { loginAccountApi } from '../services/api';
 
 export interface UserProfile {
   id: string;
@@ -23,6 +24,7 @@ interface LoginModalProps {
 export function LoginModal({ isOpen, onClose, onLoginSuccess, currentUser, onLogout }: LoginModalProps) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [isSwitchingAccount, setIsSwitchingAccount] = useState(false);
@@ -44,28 +46,14 @@ export function LoginModal({ isOpen, onClose, onLoginSuccess, currentUser, onLog
     setIsLoading(true);
 
     try {
-      const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: loginUser, password })
-      });
-
-      const contentType = res.headers.get('content-type');
-      let data: any;
-
-      if (contentType && contentType.includes('application/json')) {
-        data = await res.json();
-      } else {
-        const rawText = await res.text();
-        throw new Error(`Máy chủ chưa sẵn sàng hoặc phản hồi lỗi HTTP ${res.status}: ${rawText.slice(0, 80)}`);
-      }
-
-      if (!res.ok || !data.success) {
+      const data = await loginAccountApi(loginUser.trim(), password);
+      if (!data.success) {
         throw new Error(data.error || 'Đăng nhập không thành công');
       }
 
       onLoginSuccess(data.user);
       setIsSwitchingAccount(false);
+      setPassword('');
       onClose();
     } catch (err: any) {
       setError(err.message || 'Lỗi kết nối máy chủ đăng nhập');
@@ -82,12 +70,15 @@ export function LoginModal({ isOpen, onClose, onLoginSuccess, currentUser, onLog
         <div className="bg-gradient-to-r from-[#004b8c] via-[#005dac] to-[#006bbd] p-6 text-white relative overflow-hidden">
           <div className="absolute -right-6 -bottom-6 w-28 h-28 bg-white/10 rounded-full blur-xl pointer-events-none" />
           
-          <button
-            onClick={onClose}
-            className="absolute top-4 right-4 text-blue-100 hover:text-white hover:bg-white/10 p-1.5 rounded-xl cursor-pointer font-bold text-base transition-all"
-          >
-            ✕
-          </button>
+          {currentUser && (
+            <button
+              onClick={onClose}
+              aria-label="Đóng"
+              className="absolute top-4 right-4 text-blue-100 hover:text-white hover:bg-white/10 p-1.5 rounded-xl cursor-pointer font-bold text-base transition-all"
+            >
+              ✕
+            </button>
+          )}
 
           <div className="flex items-center gap-3.5 relative z-10">
             <div className="p-3 bg-white/15 backdrop-blur-md rounded-2xl border border-white/25 shadow-sm">
@@ -270,13 +261,21 @@ export function LoginModal({ isOpen, onClose, onLoginSuccess, currentUser, onLog
                   </label>
                   <div className="relative">
                     <input
-                      type="password"
+                      type={showPassword ? 'text' : 'password'}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="Mật khẩu"
-                      className="w-full px-3.5 py-2.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-[#005dac] focus:bg-white dark:focus:bg-slate-900 outline-none text-slate-900 dark:text-white font-medium transition-all"
+                      className="w-full px-3.5 py-2.5 pr-10 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-[#005dac] focus:bg-white dark:focus:bg-slate-900 outline-none text-slate-900 dark:text-white font-medium transition-all"
                       required
                     />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1 cursor-pointer"
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
                   </div>
                 </div>
 

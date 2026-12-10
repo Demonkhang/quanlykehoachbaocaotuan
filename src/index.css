@@ -1,19 +1,132 @@
 @import "tailwindcss";
-
-/* Tailwind CSS v4 Class-based Dark Mode */
 @variant dark (&:where(.dark, .dark *));
 
-/* -------------------------------------------------------------------------- */
-/* CHẾ ĐỘ IN ẤN XUẤT PDF CHUẨN NGHỊ ĐỊNH 30/2020/NĐ-CP                        */
-/* -------------------------------------------------------------------------- */
+@theme {
+  --font-sans: "Be Vietnam Pro", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+  }
+}
+
+/* Custom Animations (thay thế các class trước đây chưa được định nghĩa) */
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes zoomIn95 {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes slideInTop {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes spinSlow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.animate-fadeIn {
+  animation: fadeIn 0.2s ease-out both;
+}
+
+.animate-in {
+  animation: fadeIn 0.18s ease-out both;
+}
+
+.fade-in {
+  animation: fadeIn 0.18s ease-out both;
+}
+
+.zoom-in-95 {
+  animation: zoomIn95 0.18s ease-out both;
+}
+
+.slide-in-from-top-2 {
+  animation: slideInTop 0.18s ease-out both;
+}
+
+.animate-spin-slow {
+  animation: spinSlow 6s linear infinite;
+}
+
+/* Scrollbar utilities */
+.scrollbar-none,
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.scrollbar-none::-webkit-scrollbar,
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Thin subtle scrollbar cho workspace */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.4);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.65);
+}
+.dark ::-webkit-scrollbar-thumb {
+  background: rgba(71, 85, 105, 0.55);
+}
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.8);
+}
+
+.active\:scale-98:active {
+  transform: scale(0.98);
+}
+
+/* Cấu hình In ấn & Xuất PDF chuẩn Nghị định 30/2020/NĐ-CP */
 @media print {
   @page {
     size: A4 portrait;
-    margin: 20mm 20mm 20mm 30mm; /* Lề NĐ 30: Trên 2cm, Phải 2cm, Dưới 2cm, Trái 3cm */
+    margin: 20mm 15mm 20mm 30mm;
   }
 
   body {
     background: #ffffff !important;
+    color: #000000 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
 }
-

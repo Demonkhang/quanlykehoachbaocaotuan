@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { History, Calendar, CheckCircle2, Clock, FileText, ArrowRight, Sparkles, PlusCircle, UserCheck, ShieldCheck, AlertCircle } from 'lucide-react';
 import { UserProfile } from './LoginModal';
-import { fetchPendingReportsApi } from '../services/api';
+import { authFetch, fetchPendingReportsApi } from '../services/api';
 
 export interface HistoryReportItem {
   id: string;
@@ -60,7 +60,7 @@ export function ReportHistoryDrawer({
     try {
       const deptId = currentUser?.department_id || 'dept_vp';
       const accId = currentUser?.id || '';
-      const res = await fetch(`/api/reports/history?department_id=${deptId}&account_id=${accId}`);
+      const res = await authFetch(`/api/reports/history?department_id=${encodeURIComponent(deptId)}&account_id=${encodeURIComponent(accId)}`);
       const data = await res.json();
       if (data.success && data.reports) {
         setReports(data.reports);

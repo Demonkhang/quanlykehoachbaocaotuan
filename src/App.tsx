@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Header } from './components/Header';
+import { Sidebar } from './components/Sidebar';
 import { Toolbar } from './components/Toolbar';
 import { TableEditor } from './components/TableEditor';
 import { ValidationPanel } from './components/ValidationPanel';
@@ -24,8 +25,33 @@ import { SignatureSetupModal } from './components/SignatureSetupModal';
 import { ApprovalChainModal } from './components/ApprovalChainModal';
 import { DigitalSignatureModal } from './components/DigitalSignatureModal';
 import { MonthlyReportModal } from './components/MonthlyReportModal';
-import { fetchReportSignaturesApi } from './services/api';
-import { FileSpreadsheet, Upload, Download, Sparkles, CheckCircle, History, PlusCircle, Layout } from 'lucide-react';
+import { CommandPalette } from './components/CommandPalette';
+import { ApprovalsWorkspace } from './components/ApprovalsWorkspace';
+import { SettingsWorkspace } from './components/SettingsWorkspace';
+import { RecurringLibraryDrawer } from './components/RecurringLibraryDrawer';
+import { AiAssistantDrawer } from './components/AiAssistantDrawer';
+import { useToast } from './context/ToastContext';
+import { useAppRoute, AppRouteKey } from './hooks/useAppRoute';
+import { getNextIsoWeek } from './utils/weekUtils';
+import {
+  fetchReportSignaturesApi,
+  fetchDepartmentsApi,
+  fetchCurrentSessionApi,
+  logoutAccountApi,
+  fetchPendingReportsApi,
+  reopenReportApi,
+  sendExternalNotificationApi,
+  exportWordReport,
+  fetchReportDetail,
+  saveReportData,
+  triggerCarryOver,
+  fetchReportHistory,
+  fetchSyncedDirectiveTasks,
+  fetchConsolidatedReportDetail,
+  saveConsolidatedReportData,
+  exportConsolidatedWordReport
+} from './services/api';
+import { FileSpreadsheet, Upload, Download, Sparkles, PlusCircle, Layout } from 'lucide-react';
 import {
   TaskTable1,
   TaskTable2,
@@ -34,7 +60,6 @@ import {
   toInputDate,
   getWeekDates
 } from './utils/reportUtils';
-import { exportWordReport, fetchReportDetail, saveReportData, triggerCarryOver, fetchReportHistory, fetchSyncedDirectiveTasks, fetchConsolidatedReportDetail, saveConsolidatedReportData, exportConsolidatedWordReport } from './services/api';
 import { parseExcelFile, downloadExcelTemplate } from './utils/excelParser';
 import { exportReportToExcel } from './utils/excelExporter';
 
@@ -145,9 +170,24 @@ export default function App() {
     table2: []
   });
 
-  const [syncedAt, setSyncedAt] = useState<string>("Chưa đồng bộ");
+  const [syncedAt, setSyncedAt] = useState<string>('');
   const [isLoading, setIsLoading] = useState<boolean>(false);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const { showToast } = useToast();
+  const { route: activeRoute, navigate: navigateRoute } = useAppRoute();
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try { return localStorage.getItem('sidebar_collapsed') === '1'; } catch { return false; }
+  });
+  const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
+  const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState<boolean>(false);
+  const [isAiDrawerOpen, setIsAiDrawerOpen] = useState<boolean>(false);
+  const [isRecurringLibraryOpen, setIsRecurringLibraryOpen] = useState<boolean>(false);
+  const [pendingApprovalCount, setPendingApprovalCount] = useState<number>(0);
+  const [reportVersion, setReportVersion] = useState<number>(1);
+  const [isDirty, setIsDirty] = useState<boolean>(false);
+  const [isAutoSaving, setIsAutoSaving] = useState<boolean>(false);
+  const [undoStack, setUndoStack] = useState<Array<{ table1: TaskTable1[]; table2: TaskTable2[] }>>([]);
+  const [redoStack, setRedoStack] = useState<Array<{ table1: TaskTable1[]; table2: TaskTable2[] }>>([]);
+  const lastTrackedSigRef = useRef<string>('');
   const [highlightedRowId, setHighlightedRowId] = useState<string | null>(null);
   const [recentlyCreatedWeek, setRecentlyCreatedWeek] = useState<number | null>(null);
 
@@ -207,33 +247,146 @@ export default function App() {
   const [isDocInspectionModalOpen, setIsDocInspectionModalOpen] = useState<boolean>(false);
   const [isMonthlyReportOpen, setIsMonthlyReportOpen] = useState<boolean>(false);
 
-  // Main navigation view tab state: 'dashboard' (Trang chủ) | 'editor' (Soạn báo cáo)
-  const [activeMainTab, setActiveMainTab] = useState<'dashboard' | 'editor'>('dashboard');
+  // Đồng bộ activeMainTab tương thích ngược với URL Router
+  const activeMainTab: 'dashboard' | 'editor' = activeRoute === 'editor' ? 'editor' : 'dashboard';
+  const setActiveMainTab = useCallback((tab: 'dashboard' | 'editor') => {
+    navigateRoute(tab);
+  }, [navigateRoute]);
+
+  const handleSidebarNavigate = useCallback((nextRoute: AppRouteKey) => {
+    if (nextRoute === 'monthly') {
+      setIsMonthlyReportOpen(true);
+      return;
+    }
+    if (nextRoute === 'tasks') {
+      setStandaloneTaskInitialTab('management');
+      setIsStandaloneTaskKanbanOpen(true);
+      return;
+    }
+    if (nextRoute === 'planner') {
+      setIsKanbanPlannerOpen(true);
+      return;
+    }
+    if (nextRoute === 'admin') {
+      setIsAdminOpen(true);
+      return;
+    }
+    if (nextRoute === 'editor' && !hasLoadedData) {
+      handleStartBlankReport();
+    }
+    navigateRoute(nextRoute);
+  }, [navigateRoute, hasLoadedData]);
 
   // Lấy lỗi validation (BR14)
   const validationErrors = validateReport(table1, table2);
 
-  // Load danh sách Phòng ban
+  // Load danh sách Phòng ban (đã có auth header)
   const loadDepartmentsList = async () => {
     try {
-      const res = await fetch('/api/departments');
-      if (res.ok) {
-        const data = await res.json();
-        if (data.success && data.departments) {
-          setDepartments(data.departments);
-        }
+      const data = await fetchDepartmentsApi();
+      if (data && data.success && data.departments) {
+        setDepartments(data.departments);
       }
     } catch (e) {
       console.warn('Không thể tải danh sách phòng ban:', e);
     }
   };
 
+  // Xác thực phiên JWT khi khởi động + lắng nghe sự kiện 401 hết phiên
   useEffect(() => {
-    loadDepartmentsList();
-    if (!currentUser) {
+    const onUnauthorized = () => {
+      setCurrentUser(null);
+      try { localStorage.removeItem('currentUser'); } catch {}
+      setIsLoginOpen(true);
+    };
+    window.addEventListener('app:unauthorized', onUnauthorized);
+
+    if (currentUser) {
+      fetchCurrentSessionApi().then((res) => {
+        if (res && res.success && res.user) {
+          setCurrentUser(res.user);
+          try { localStorage.setItem('currentUser', JSON.stringify(res.user)); } catch {}
+          loadDepartmentsList();
+          fetchPendingReportsApi(res.user.id).then((pRes) => {
+            if (pRes && pRes.success && Array.isArray(pRes.reports)) {
+              setPendingApprovalCount(pRes.reports.length);
+            }
+          });
+        } else {
+          // Phiên cũ chưa có JWT -> yêu cầu đăng nhập để cấp token bảo mật
+          setIsLoginOpen(true);
+        }
+      });
+    } else {
       setIsLoginOpen(true);
     }
+
+    return () => window.removeEventListener('app:unauthorized', onUnauthorized);
   }, []);
+
+  // Phím tắt toàn cục Ctrl+K mở Command Palette
+  useEffect(() => {
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsCommandPaletteOpen((o) => !o);
+      }
+    };
+    window.addEventListener('keydown', onGlobalKey);
+    return () => window.removeEventListener('keydown', onGlobalKey);
+  }, []);
+
+  // Theo dõi thay đổi (Dirty state + Undo stack) & cảnh báo trước khi rời trang
+  useEffect(() => {
+    if (!hasLoadedData) return;
+    const sig = JSON.stringify({ t1: table1, t2: table2, kk: metadata.kho_khan });
+    if (!lastTrackedSigRef.current) {
+      lastTrackedSigRef.current = sig;
+      return;
+    }
+    if (sig !== lastTrackedSigRef.current) {
+      try {
+        const prevParsed = JSON.parse(lastTrackedSigRef.current);
+        setUndoStack((s) => [...s.slice(-24), { table1: prevParsed.t1, table2: prevParsed.t2 }]);
+        setRedoStack([]);
+      } catch {}
+      lastTrackedSigRef.current = sig;
+      setIsDirty(true);
+    }
+  }, [table1, table2, metadata.kho_khan, hasLoadedData]);
+
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (isDirty) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [isDirty]);
+
+  const handleUndo = useCallback(() => {
+    if (undoStack.length === 0) return;
+    const prev = undoStack[undoStack.length - 1];
+    setRedoStack((r) => [...r.slice(-24), { table1, table2 }]);
+    setUndoStack((u) => u.slice(0, -1));
+    lastTrackedSigRef.current = JSON.stringify({ t1: prev.table1, t2: prev.table2, kk: metadata.kho_khan });
+    setTable1(prev.table1);
+    setTable2(prev.table2);
+    setIsDirty(true);
+  }, [undoStack, table1, table2, metadata.kho_khan]);
+
+  const handleRedo = useCallback(() => {
+    if (redoStack.length === 0) return;
+    const next = redoStack[redoStack.length - 1];
+    setUndoStack((u) => [...u.slice(-24), { table1, table2 }]);
+    setRedoStack((r) => r.slice(0, -1));
+    lastTrackedSigRef.current = JSON.stringify({ t1: next.table1, t2: next.table2, kk: metadata.kho_khan });
+    setTable1(next.table1);
+    setTable2(next.table2);
+    setIsDirty(true);
+  }, [redoStack, table1, table2, metadata.kho_khan]);
 
   // Tự động tìm báo cáo mới nhất (tuần vừa tiến hành chỉnh sửa gần nhất) từ CSDL & localStorage khi ứng dụng khởi động hoặc reload (F5)
   useEffect(() => {
@@ -526,14 +679,15 @@ export default function App() {
   };
 
   // Logout Handler
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    await logoutAccountApi();
     try {
       localStorage.removeItem('currentUser');
       localStorage.removeItem('lastReportType');
     } catch (e) { }
     setCurrentUser(null);
     setReportType('SINGLE');
-    setActiveMainTab('dashboard');
+    navigateRoute('dashboard');
     setMetadata(prev => ({
       ...prev,
       don_vi: "Chưa chọn phòng ban",
@@ -547,8 +701,9 @@ export default function App() {
     setTable2([]);
     setInitialSnapshot({ table1: [], table2: [] });
     setHasLoadedData(false);
+    setIsDirty(false);
     setIsLoginOpen(true);
-    showToast('Đã đăng xuất tài khoản.');
+    showToast('Đã đăng xuất tài khoản.', 'info');
   };
 
   // Nạp Báo cáo tuần tổng hợp Văn phòng (Nghị định 30)
@@ -742,10 +897,7 @@ export default function App() {
     }
   };
 
-  const showToast = (msg: string) => {
-    setStatusMessage(msg);
-    setTimeout(() => setStatusMessage(null), 5000);
-  };
+  // Toast thông báo đã chuyển sang ToastContext nổi không làm giật layout
 
   const handleReset = () => {
     handleSync();
@@ -1061,7 +1213,8 @@ export default function App() {
       },
       table1,
       table2,
-      client_last_updated_at: lastSaveUpdatedAt
+      client_last_updated_at: lastSaveUpdatedAt,
+      client_version: reportVersion
     };
 
     let res = await saveReportData(payload);
@@ -1074,7 +1227,7 @@ export default function App() {
         setIsLoading(true);
         res = await saveReportData({ ...payload, force_save: true });
       } else {
-        showToast('Đã hủy lưu để giữ dữ liệu CSDL.');
+        showToast('Đã hủy lưu để giữ dữ liệu CSDL.', 'info');
         return;
       }
     }
@@ -1085,14 +1238,15 @@ export default function App() {
       const nowStr = new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
       const savedNgayLap = toInputDate(res.ngay_lap || metadata.ngay_lap);
       setSyncedAt(nowStr);
-      // Thể hiện tuần mới nhất luôn là tuần vừa tiến hành chỉnh sửa gần nhất
+      setIsDirty(false);
+      if (res.version) setReportVersion(Number(res.version));
       setRecentlyCreatedWeek(metadata.tuan);
       setMetadata(prev => ({
         ...prev,
         report_id: targetReportId,
         ngay_lap: savedNgayLap
       }));
-      setLastSaveUpdatedAt(new Date().toISOString());
+      setLastSaveUpdatedAt(res.updated_at || new Date().toISOString());
       setInitialSnapshot({
         table1: JSON.parse(JSON.stringify(table1)),
         table2: JSON.parse(JSON.stringify(table2))
@@ -1104,23 +1258,89 @@ export default function App() {
       localStorage.setItem(`lastEditedYear_${currentUser.id}`, String(metadata.nam));
       localStorage.setItem(`lastActiveWeek_${currentUser.id}`, String(metadata.tuan));
       localStorage.setItem(`lastActiveYear_${currentUser.id}`, String(metadata.nam));
-      showToast(`💾 Đã lưu thành công Báo cáo Tuần ${metadata.tuan}/${metadata.nam} (${table1.length + table2.length} nhiệm vụ) vào CSDL!`);
+      showToast(`Đã lưu Báo cáo Tuần ${metadata.tuan}/${metadata.nam} (${table1.length + table2.length} nhiệm vụ)!`, 'success');
     } else {
-      alert("Lỗi khi lưu báo cáo: " + (res.error || "Không thể kết nối máy chủ CSDL"));
+      showToast('Lỗi khi lưu báo cáo: ' + (res.error || 'Không thể kết nối máy chủ CSDL'), 'error');
     }
   };
 
-  // Phím tắt Ctrl+S để Lưu nhanh báo cáo
+  // Gửi tóm tắt báo cáo qua Zalo / Webhook (hoặc copy sẵn vào clipboard)
+  const handleSendZaloSummary = async () => {
+    const doneCount = table1.filter((t) => (t.tien_do || '').toLowerCase().includes('hoàn thành')).length;
+    const summaryText = `BÁO CÁO TUẦN ${metadata.tuan}/${metadata.nam} - ${metadata.don_vi || 'Văn phòng'}\nNgười lập: ${metadata.nguoi_lap}\n• Bảng I: ${doneCount}/${table1.length} nhiệm vụ hoàn thành\n• Bảng II: ${table2.length} kế hoạch tuần tới\n• Khó khăn: ${metadata.kho_khan || 'Không'}`;
+    const res = await sendExternalNotificationApi({
+      channel: 'zalo',
+      title: `Báo cáo Tuần ${metadata.tuan}/${metadata.nam}`,
+      message: `Cập nhật từ ${currentUser?.full_name || metadata.nguoi_lap}`,
+      report_summary: summaryText
+    });
+    if (res.success) {
+      if (!res.delivered && res.fallback_text && navigator.clipboard) {
+        try {
+          await navigator.clipboard.writeText(res.fallback_text);
+          showToast('Đã sao chép tóm tắt báo cáo vào Clipboard (chưa cấu hình Webhook Zalo).', 'info');
+          return;
+        } catch {}
+      }
+      showToast(res.message || 'Đã gửi thông báo Zalo/Webhook thành công!', 'success');
+    } else {
+      showToast(res.error || 'Không thể gửi thông báo ngoài', 'error');
+    }
+  };
+
+  // Tự động lưu nháp (Autosave sau 5 giây dừng thao tác khi đang mở Editor & không khóa)
   useEffect(() => {
+    const isLocked =
+      userPermission === 'VIEW' ||
+      ((metadata as any).approval_status === 'APPROVED' && currentUser?.role !== 'ADMIN');
+    if (!isDirty || activeRoute !== 'editor' || !hasLoadedData || !currentUser || isLocked || isLoading) {
+      return;
+    }
+    const timer = window.setTimeout(async () => {
+      setIsAutoSaving(true);
+      try {
+        await handleSaveReport();
+      } finally {
+        setIsAutoSaving(false);
+      }
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [isDirty, activeRoute, hasLoadedData, currentUser, userPermission, metadata, table1, table2]);
+
+  // Phím tắt Ctrl+S (chỉ chạy trong Editor khi không mở modal) & Ctrl+Z / Ctrl+Y
+  useEffect(() => {
+    const anyModalOpen =
+      isPreviewOpen || isLoginOpen || isAdminOpen || isMonthlyReportOpen ||
+      isKanbanPlannerOpen || isStandaloneTaskKanbanOpen || isDigitalSignatureOpen ||
+      isApprovalChainOpen || isAiDrawerOpen || isCommandPaletteOpen;
+
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (activeRoute !== 'editor' || anyModalOpen) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         handleSaveReport();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        const tag = (e.target as HTMLElement)?.tagName;
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+          e.preventDefault();
+          handleUndo();
+        }
+      } else if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) {
+        const tag = (e.target as HTMLElement)?.tagName;
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+          e.preventDefault();
+          handleRedo();
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [currentUser, metadata, table1, table2, reportType, docInspectionStats, consolidatedMeta]);
+  }, [
+    activeRoute, currentUser, metadata, table1, table2, reportType, docInspectionStats, consolidatedMeta,
+    isPreviewOpen, isLoginOpen, isAdminOpen, isMonthlyReportOpen, isKanbanPlannerOpen,
+    isStandaloneTaskKanbanOpen, isDigitalSignatureOpen, isApprovalChainOpen, isAiDrawerOpen, isCommandPaletteOpen,
+    handleUndo, handleRedo
+  ]);
 
   // Xuất file Word .docx
   const handleGenerateWord = async () => {
@@ -1153,304 +1373,475 @@ export default function App() {
     }
   };
 
+  const isEditorReadOnly =
+    userPermission === 'VIEW' ||
+    ((metadata as any).approval_status === 'APPROVED' && currentUser?.role !== 'ADMIN');
+
+  const handleReopenCurrentReport = async () => {
+    if (!metadata.report_id) return;
+    const res = await reopenReportApi(metadata.report_id, 'Admin mở khóa chỉnh sửa');
+    if (res.success) {
+      setMetadata((prev) => ({ ...prev, approval_status: 'DRAFT', status: 'DRAFT' } as any));
+      showToast('Đã mở khóa báo cáo về trạng thái Nháp để chỉnh sửa.', 'success');
+    } else {
+      showToast(res.error || 'Không thể mở khóa báo cáo', 'error');
+    }
+  };
+
   return (
-    <div className="flex flex-col h-screen overflow-hidden text-slate-800 dark:text-slate-100 bg-[#f9f9ff] dark:bg-slate-950 transition-colors duration-300">
-      {/* HEADER CỐ ĐỊNH */}
-      {/* HEADER CỐ ĐỊNH */}
-      <Header
-        metadata={metadata}
-        setMetadata={setMetadata}
-        recentlyCreatedWeek={recentlyCreatedWeek}
+    <div className="flex h-screen overflow-hidden text-slate-800 dark:text-slate-100 bg-slate-50 dark:bg-slate-950 transition-colors duration-200">
+      {/* SIDEBAR ĐIỀU HƯỚNG HIỆN ĐẠI */}
+      <Sidebar
+        activeRoute={activeRoute}
+        onNavigate={handleSidebarNavigate}
         currentUser={currentUser}
-        onOpenUserProfile={() => setIsUserProfileOpen(true)}
-        onOpenSignatureSetup={() => setIsSignatureSetupOpen(true)}
-        onOpenTaskTree={() => {
-          setStandaloneTaskInitialTab('tree');
-          setIsStandaloneTaskKanbanOpen(true);
-        }}
-        activeMainTab={activeMainTab}
-        onSelectMainTab={setActiveMainTab}
-        onOpenLogin={() => setIsLoginOpen(true)}
-        onLogout={handleLogout}
-        onSelectReport={(reportId) => {
-          // If notification clicked, load that specific report
-          fetchReportDetail('', 0, 0, reportId, currentUser?.id).then(res => {
-            if (res && res.success && res.data) {
-              setMetadata(prev => ({
-                ...res.data.metadata,
-                don_vi: res.data.metadata.don_vi,
-                nguoi_lap: res.data.metadata.nguoi_lap
-              }));
-              setUserPermission(res.data.metadata.user_permission || 'VIEW');
-              setTable1(res.data.table1 || []);
-              setTable2(res.data.table2 || []);
-              setHasLoadedData(true);
-              setActiveMainTab('editor');
-              showToast(`Đã chuyển tới Báo cáo được chia sẻ! (Quyền: ${res.data.metadata.user_permission})`);
-            }
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={() => {
+          setSidebarCollapsed((prev) => {
+            const next = !prev;
+            try { localStorage.setItem('sidebar_collapsed', next ? '1' : '0'); } catch {}
+            return next;
           });
+        }}
+        mobileOpen={mobileMenuOpen}
+        onCloseMobile={() => setMobileMenuOpen(false)}
+        pendingApprovalCount={pendingApprovalCount}
+        onOpenAiAssistant={() => setIsAiDrawerOpen(true)}
+      />
+
+      {/* CỘT NỘI DUNG CHÍNH */}
+      <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
+        {/* HEADER MẢNH THÍCH ỨNG SÁNG/TỐI */}
+        <Header
+          currentUser={currentUser}
+          activeRoute={activeRoute}
+          onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
+          onOpenLogin={() => setIsLoginOpen(true)}
+          onOpenProfile={() => setIsUserProfileOpen(true)}
+          onOpenSignatureSetup={() => setIsSignatureSetupOpen(true)}
+          onNavigate={handleSidebarNavigate}
+          onLogout={handleLogout}
+          weekContextLabel={`Tuần ${metadata.tuan}/${metadata.nam}`}
+          onSelectNotificationReport={(reportId) => {
+            fetchReportDetail('', 0, 0, reportId, currentUser?.id).then((res) => {
+              if (res && res.success && res.data) {
+                const isCons = String(reportId).includes('consolidated');
+                setReportType(isCons ? 'CONSOLIDATED_OFFICE' : 'SINGLE');
+                setMetadata({
+                  ...res.data.metadata,
+                  don_vi: res.data.metadata.don_vi,
+                  nguoi_lap: res.data.metadata.nguoi_lap
+                });
+                if (res.data.metadata.version) setReportVersion(Number(res.data.metadata.version));
+                setUserPermission(res.data.metadata.user_permission || 'VIEW');
+                setTable1(res.data.table1 || []);
+                setTable2(res.data.table2 || []);
+                setHasLoadedData(true);
+                setIsDirty(false);
+                navigateRoute('editor');
+                showToast(`Đã mở Báo cáo Tuần ${res.data.metadata.tuan}/${res.data.metadata.nam}`, 'info');
+              }
+            });
+          }}
+        />
+
+        {/* MÀN HÌNH CHÍNH THEO ROUTE */}
+        {activeRoute === 'approvals' ? (
+          <div className="flex-1 overflow-y-auto">
+            <ApprovalsWorkspace
+              currentUser={currentUser}
+              onPendingCountChange={setPendingApprovalCount}
+              onOpenReportForReview={(report) => {
+                handleSelectReportFromHistory(report.id, report.week_number, report.year);
+                navigateRoute('editor');
+              }}
+              onOpenDigitalSign={(report) => {
+                setMetadata((prev) => ({ ...prev, report_id: report.id, tuan: report.week_number, nam: report.year }));
+                setIsDigitalSignatureOpen(true);
+              }}
+            />
+          </div>
+        ) : activeRoute === 'settings' ? (
+          <div className="flex-1 overflow-y-auto">
+            <SettingsWorkspace
+              currentUser={currentUser}
+              onOpenProfileModal={() => setIsUserProfileOpen(true)}
+              onOpenSignatureSetup={() => setIsSignatureSetupOpen(true)}
+            />
+          </div>
+        ) : activeRoute === 'dashboard' ? (
+          <div className="flex-1 overflow-y-auto">
+            <HomeDashboard
+              currentUser={currentUser}
+              departments={departments}
+              table1={table1}
+              table2={table2}
+              currentWeek={metadata.tuan}
+              onNavigateToEditor={() => {
+                if (!hasLoadedData) {
+                  handleStartBlankReport();
+                }
+                navigateRoute('editor');
+              }}
+              onOpenTaskDetail={(task) => {
+                setActiveMainDetailTask({
+                  id: task.id || 'dt_' + Date.now(),
+                  noi_dung: task.title || task.noi_dung || '',
+                  nhom: task.group || task.nhom || 'Thường xuyên',
+                  thoi_gian: task.dueDate || task.thoi_gian || 'Trong tuần',
+                  trien_khai: task.content || task.trien_khai || '',
+                  tien_do: task.statusLabel || task.tien_do || 'Đang thực hiện',
+                  san_pham: task.san_pham || '',
+                  file_minh_chung: task.proofUrl || task.file_minh_chung || '',
+                  file_original_name: task.file_original_name || '',
+                  source: 'unfinished_table1'
+                });
+                setActiveMainDetailMode('view');
+              }}
+              onEditTask={(task) => {
+                setActiveMainDetailTask({
+                  id: task.id || 'dt_' + Date.now(),
+                  noi_dung: task.title || task.noi_dung || '',
+                  nhom: task.group || task.nhom || 'Thường xuyên',
+                  thoi_gian: task.dueDate || task.thoi_gian || 'Trong tuần',
+                  trien_khai: task.content || task.trien_khai || '',
+                  tien_do: task.statusLabel || task.tien_do || 'Đang thực hiện',
+                  san_pham: task.san_pham || '',
+                  file_minh_chung: task.proofUrl || task.file_minh_chung || '',
+                  file_original_name: task.file_original_name || '',
+                  source: 'unfinished_table1'
+                });
+                setActiveMainDetailMode('edit');
+              }}
+              onDeleteTask={(taskId) => {
+                const cleanId = taskId.replace(/^t1_/, '').replace(/^t2_/, '').replace(/^sa_/, '');
+                setTable1(prev => prev.filter(item => item.id !== cleanId && item.id !== taskId));
+                setTable2(prev => prev.filter(item => item.id !== cleanId && item.id !== taskId));
+                showToast('Đã xóa nhiệm vụ khỏi danh sách báo cáo tuần!', 'info');
+              }}
+              onOpenStandaloneKanban={() => setIsStandaloneTaskKanbanOpen(true)}
+            />
+          </div>
+        ) : (
+          <>
+            {/* THANH CÔNG CỤ EDITOR GỌN 1 TẦNG 56px */}
+            <Toolbar
+              metadata={metadata}
+              setMetadata={setMetadata}
+              recentlyCreatedWeek={recentlyCreatedWeek}
+              onSync={handleSync}
+              onReset={handleReset}
+              onRestore={handleRestore}
+              syncedAt={syncedAt}
+              totalTasks={table1.length + table2.length}
+              onGenerateWord={handleGenerateWord}
+              onOpenPreview={() => setIsPreviewOpen(true)}
+              onOpenGuide={() => setIsGuideOpen(true)}
+              isLoading={isLoading}
+              onImportFile={handleImportFile}
+              onExportExcel={handleExportExcel}
+              onClearAll={handleClearAllTasks}
+              onOpenSendZalo={handleSendZaloSummary}
+              currentUser={currentUser}
+              userPermission={userPermission}
+              onOpenLogin={() => setIsLoginOpen(true)}
+              onOpenHistory={() => setIsHistoryOpen(true)}
+              onOpenCarryOver={() => setIsCarryOverOpen(true)}
+              onOpenKanbanPlanner={() => setIsKanbanPlannerOpen(true)}
+              onOpenStandaloneTaskKanban={() => {
+                setStandaloneTaskInitialTab('management');
+                setIsStandaloneTaskKanbanOpen(true);
+              }}
+              onOpenAdmin={() => setIsAdminOpen(true)}
+              onOpenShare={() => setIsShareOpen(true)}
+              onSave={handleSaveReport}
+              onSwitchToPersonalReport={() => {
+                if (!currentUser) return;
+                setReportType('SINGLE');
+                const personalReportId = `rpt_${currentUser.id}_w${metadata.tuan}_${metadata.nam}`;
+                loadReportFromDB(currentUser.department_id, metadata.tuan, metadata.nam, personalReportId);
+                showToast(`Đã chuyển sang Báo cáo Cá nhân của bạn cho Tuần ${metadata.tuan}!`, 'info');
+              }}
+              reportType={reportType}
+              activeTeamCode={activeTeamCode}
+              onOpenReportChoice={() => setIsChoiceModalOpen(true)}
+              onSelectTeamCode={(team) => {
+                setActiveTeamCode(team);
+                showToast(`Đã chuyển sang góc nhìn: ${team === 'VAN_THU' ? 'Tổ Văn thư - Lưu trữ' : team === 'CDS' ? 'Tổ Chuyển đổi số' : 'Master Tổng Hợp NĐ30'}`, 'info');
+              }}
+              onOpenDocInspectionModal={() => setIsDocInspectionModalOpen(true)}
+              onOpenSignatureSetup={() => setIsSignatureSetupOpen(true)}
+              onOpenApprovalChain={() => setIsApprovalChainOpen(true)}
+              onOpenDigitalSignature={() => setIsDigitalSignatureOpen(true)}
+              onOpenMonthlyReport={() => setIsMonthlyReportOpen(true)}
+              isDirty={isDirty}
+              isAutoSaving={isAutoSaving}
+              approvalStatus={(metadata as any).approval_status || 'DRAFT'}
+              canUndo={undoStack.length > 0}
+              canRedo={redoStack.length > 0}
+              onUndo={handleUndo}
+              onRedo={handleRedo}
+              onOpenAiAssistant={() => setIsAiDrawerOpen(true)}
+            />
+
+            {/* NỘI DUNG CHÍNH (Layout Grid Editor) */}
+            <main className="flex-1 overflow-y-auto lg:overflow-hidden flex flex-col lg:grid lg:grid-cols-12 gap-0 relative min-h-0">
+              {!hasLoadedData ? (
+                /* Màn hình khởi tạo chưa có dữ liệu */
+                <div className="col-span-12 flex flex-col items-center justify-center p-4 sm:p-8 bg-slate-50/80 dark:bg-slate-950/90 overflow-y-auto transition-colors duration-300">
+                  <div className="max-w-4xl w-full bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xl p-4 sm:p-8 space-y-6 text-center transition-colors duration-300">
+                    <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-blue-50 dark:bg-slate-800 text-[#005dac] dark:text-blue-400 border border-blue-100 dark:border-slate-700 shadow-2xs mb-2">
+                      <FileSpreadsheet className="w-8 h-8" />
+                    </div>
+
+                    <div>
+                      <h2 className="text-xl font-extrabold text-[#001e30] dark:text-white tracking-tight">
+                        BÁO CÁO TUẦN {metadata.tuan}/{metadata.nam} - {currentUser?.department_name || 'ĐƠN VỊ'}
+                      </h2>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-xl mx-auto leading-relaxed">
+                        Chưa có dữ liệu báo cáo cho tuần này. Bạn có thể tạo báo cáo mới, lập kế hoạch dạng Kanban kéo thả, kế thừa nhiệm vụ dở dang từ tuần trước hoặc import từ tệp Excel.
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 max-w-3xl mx-auto pt-2">
+                      <button
+                        onClick={handleStartBlankReport}
+                        className="flex flex-col items-center justify-center p-4 bg-gradient-to-br from-blue-600 to-[#005dac] hover:from-blue-700 hover:to-[#004786] text-white rounded-xl shadow-md cursor-pointer transition-all hover:scale-[1.02] group"
+                      >
+                        <PlusCircle className="w-6 h-6 text-blue-100 mb-1.5 group-hover:scale-110 transition-transform" />
+                        <span className="font-bold text-xs">Tạo Báo Cáo Mới</span>
+                        <span className="text-[10px] text-blue-100 mt-0.5">Soạn thảo trắng sạch</span>
+                      </button>
+
+                      <button
+                        onClick={() => setIsKanbanPlannerOpen(true)}
+                        className="flex flex-col items-center justify-center p-4 bg-gradient-to-br from-indigo-600 via-indigo-700 to-purple-700 hover:from-indigo-700 hover:to-purple-800 text-white rounded-xl shadow-md cursor-pointer transition-all hover:scale-[1.02] group"
+                      >
+                        <Layout className="w-6 h-6 text-purple-200 mb-1.5 group-hover:scale-110 transition-transform" />
+                        <span className="font-bold text-xs">Kế Hoạch Kanban</span>
+                        <span className="text-[10px] text-purple-200 mt-0.5">Phân loại kéo thả mượt mà</span>
+                      </button>
+
+                      <button
+                        onClick={() => setIsCarryOverOpen(true)}
+                        className="flex flex-col items-center justify-center p-4 bg-gradient-to-br from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-white rounded-xl shadow-md cursor-pointer transition-all hover:scale-[1.02] group"
+                      >
+                        <Sparkles className="w-6 h-6 text-amber-100 mb-1.5 group-hover:scale-110 transition-transform" />
+                        <span className="font-bold text-xs">Kế thừa Nhiệm vụ</span>
+                        <span className="text-[10px] text-amber-100 mt-0.5">Lấy việc dở dang tuần trước</span>
+                      </button>
+
+                      <label className="flex flex-col items-center justify-center p-4 bg-slate-800 hover:bg-slate-900 text-white rounded-xl shadow-md cursor-pointer transition-all hover:scale-[1.02] group">
+                        <input
+                          type="file"
+                          accept=".xlsx,.xls,.csv"
+                          onChange={(e) => {
+                            if (e.target.files && e.target.files[0]) {
+                              handleImportFile(e.target.files[0]);
+                              e.target.value = '';
+                            }
+                          }}
+                          className="hidden"
+                        />
+                        <Upload className="w-6 h-6 text-amber-300 mb-1.5" />
+                        <span className="font-bold text-xs">Import File Excel</span>
+                        <span className="text-[10px] text-slate-300 mt-0.5">Đọc &amp; điền Form Word</span>
+                      </label>
+                    </div>
+
+                    <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-center gap-4 text-xs">
+                      <button
+                        onClick={downloadExcelTemplate}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg border border-slate-300 dark:border-slate-700 transition-all font-medium cursor-pointer"
+                      >
+                        <Download className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                        Tải Mẫu File Excel chuẩn (.xlsx)
+                      </button>
+
+                      <button
+                        onClick={handleLoadSampleData}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-amber-900 dark:text-amber-200 rounded-lg border border-amber-200 dark:border-amber-800 transition-all font-medium cursor-pointer"
+                      >
+                        <Sparkles className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                        Nạp Dữ Liệu Thử Nghiệm (Demo)
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <TableEditor
+                    table1={table1}
+                    setTable1={setTable1}
+                    table2={table2}
+                    setTable2={setTable2}
+                    currentUser={currentUser}
+                    highlightedRowId={highlightedRowId}
+                    tuan={metadata.tuan}
+                    tuanTiep={metadata.tuan_tiep}
+                    nam={metadata.nam}
+                    isReadOnly={isEditorReadOnly}
+                    approvalStatus={(metadata as any).approval_status}
+                    rejectionReason={(metadata as any).rejection_reason}
+                    onReopenReport={handleReopenCurrentReport}
+                    onOpenAiAssistant={() => setIsAiDrawerOpen(true)}
+                    onOpenRecurringLibrary={() => setIsRecurringLibraryOpen(true)}
+                    onOpenProofModal={(row) => setPendingMainProofTask(row)}
+                    onOpenDetailModal={(row, mode) => {
+                      setActiveMainDetailTask({
+                        id: row.id,
+                        noi_dung: row.noi_dung,
+                        nhom: row.nhom,
+                        thoi_gian: row.thoi_gian,
+                        trien_khai: row.trien_khai,
+                        tien_do: row.tien_do,
+                        san_pham: row.san_pham,
+                        file_minh_chung: row.file_minh_chung,
+                        file_original_name: row.file_original_name,
+                        source: 'unfinished_table1'
+                      });
+                      setActiveMainDetailMode(mode);
+                    }}
+                    onClearTable1={handleClearTable1}
+                    onClearTable2={handleClearTable2}
+                    reportType={reportType}
+                    activeTeamCode={activeTeamCode}
+                    docInspectionStats={docInspectionStats}
+                    setDocInspectionStats={setDocInspectionStats}
+                    consolidatedMeta={consolidatedMeta}
+                    setConsolidatedMeta={setConsolidatedMeta}
+                    metadata={metadata}
+                    setMetadata={setMetadata}
+                    onSaveReport={handleSaveReport}
+                  />
+
+                  <ValidationPanel
+                    errors={validationErrors}
+                    onScrollToRow={handleScrollToRow}
+                    table1={table1}
+                  />
+                </>
+              )}
+            </main>
+
+            <Footer table1={table1} table2={table2} />
+          </>
+        )}
+      </div>
+
+      {/* COMMAND PALETTE (Ctrl+K) */}
+      <CommandPalette
+        isOpen={isCommandPaletteOpen}
+        onClose={() => setIsCommandPaletteOpen(false)}
+        isAdmin={currentUser?.role === 'ADMIN'}
+        onNavigate={handleSidebarNavigate}
+        onSaveReport={activeRoute === 'editor' ? handleSaveReport : undefined}
+        onExportWord={activeRoute === 'editor' ? handleGenerateWord : undefined}
+        onOpenAiAssistant={() => setIsAiDrawerOpen(true)}
+        onOpenRecurringLibrary={() => setIsRecurringLibraryOpen(true)}
+      />
+
+      {/* DRAWER TRỢ LÝ AI GEMINI */}
+      <AiAssistantDrawer
+        isOpen={isAiDrawerOpen}
+        onClose={() => setIsAiDrawerOpen(false)}
+        table1={table1}
+        table2={table2}
+        metadata={metadata}
+        onApplyPolishedTasks={(polishedMap) => {
+          setTable1((prev) =>
+            prev.map((row) => {
+              const p = polishedMap.get(String(row.id));
+              if (!p) return row;
+              return {
+                ...row,
+                noi_dung: p.noi_dung || row.noi_dung,
+                trien_khai: p.trien_khai ?? row.trien_khai,
+                san_pham: p.san_pham ?? row.san_pham,
+                isEdited: true
+              };
+            })
+          );
+        }}
+        onApplySummaryKhoKhan={(text) => {
+          setMetadata((prev) => ({ ...prev, kho_khan: text }));
+        }}
+        onAppendExtractedTasks={(items, targetTable) => {
+          if (targetTable === 1) {
+            const newRows: TaskTable1[] = items.map((it, idx) => ({
+              id: `t1_ai_${Date.now()}_${idx}`,
+              noi_dung: it.noi_dung || '',
+              nhom: it.nhom === 'Đột xuất' ? 'Đột xuất' : 'Thường xuyên',
+              thoi_gian: it.thoi_gian || 'Trong tuần',
+              trien_khai: it.trien_khai || '',
+              tien_do: it.tien_do || 'Đang thực hiện',
+              san_pham: it.san_pham || '',
+              team_code: reportType === 'CONSOLIDATED_OFFICE' ? (activeTeamCode === 'CDS' ? 'CDS' : 'VAN_THU') : undefined,
+              isEdited: true
+            }));
+            setTable1((prev) => [...prev, ...newRows]);
+            setHasLoadedData(true);
+            navigateRoute('editor');
+          } else {
+            const newRows: TaskTable2[] = items.map((it, idx) => ({
+              id: `t2_ai_${Date.now()}_${idx}`,
+              noi_dung: it.noi_dung || '',
+              nhom: it.nhom === 'Đột xuất' ? 'Đột xuất' : 'Thường xuyên',
+              thoi_gian_du_kien: it.thoi_gian || 'Trong tuần',
+              san_pham_du_kien: it.san_pham || '',
+              team_code: reportType === 'CONSOLIDATED_OFFICE' ? (activeTeamCode === 'CDS' ? 'CDS' : 'VAN_THU') : undefined,
+              isEdited: true
+            }));
+            setTable2((prev) => [...prev, ...newRows]);
+            setHasLoadedData(true);
+            navigateRoute('editor');
+          }
         }}
       />
 
-      {/* THÔNG BÁO TOAST */}
-      {statusMessage && (
-        <div className="bg-emerald-600 text-white px-6 py-2.5 text-xs font-semibold flex items-center justify-between shadow-md z-50 transition-all animate-fadeIn">
-          <div className="flex items-center gap-2">
-            <CheckCircle className="w-4 h-4 text-emerald-200" />
-            <span>{statusMessage}</span>
-          </div>
-          <button onClick={() => setStatusMessage(null)} className="text-emerald-200 hover:text-white cursor-pointer font-bold">✕</button>
-        </div>
-      )}
-
-      {/* MÀN HÌNH CHÍNH: DÀNH CHO DÁSHBOARD HOẶC BẢNG SOẠN BÁO CÁO */}
-      {activeMainTab === 'dashboard' ? (
-        <div className="flex-1 overflow-y-auto">
-          <HomeDashboard
-            currentUser={currentUser}
-            departments={departments}
-            table1={table1}
-            table2={table2}
-            currentWeek={metadata.tuan}
-            onNavigateToEditor={() => {
-              if (!hasLoadedData) {
-                handleStartBlankReport();
-              }
-              setActiveMainTab('editor');
-            }}
-            onOpenTaskDetail={(task) => {
-              setActiveMainDetailTask({
-                id: task.id || 'dt_' + Date.now(),
-                noi_dung: task.title || task.noi_dung || '',
-                nhom: task.group || task.nhom || 'Thường xuyên',
-                thoi_gian: task.dueDate || task.thoi_gian || 'Trong tuần',
-                trien_khai: task.content || task.trien_khai || '',
-                tien_do: task.statusLabel || task.tien_do || 'Đang thực hiện',
-                san_pham: task.san_pham || '',
-                file_minh_chung: task.proofUrl || task.file_minh_chung || '',
-                file_original_name: task.file_original_name || '',
-                source: 'unfinished_table1'
-              });
-              setActiveMainDetailMode('view');
-            }}
-            onEditTask={(task) => {
-              setActiveMainDetailTask({
-                id: task.id || 'dt_' + Date.now(),
-                noi_dung: task.title || task.noi_dung || '',
-                nhom: task.group || task.nhom || 'Thường xuyên',
-                thoi_gian: task.dueDate || task.thoi_gian || 'Trong tuần',
-                trien_khai: task.content || task.trien_khai || '',
-                tien_do: task.statusLabel || task.tien_do || 'Đang thực hiện',
-                san_pham: task.san_pham || '',
-                file_minh_chung: task.proofUrl || task.file_minh_chung || '',
-                file_original_name: task.file_original_name || '',
-                source: 'unfinished_table1'
-              });
-              setActiveMainDetailMode('edit');
-            }}
-            onDeleteTask={(taskId) => {
-              const cleanId = taskId.replace('t1_', '').replace('t2_', '').replace('sa_', '');
-              setTable1(prev => prev.filter(item => item.id !== cleanId && item.id !== taskId));
-              setTable2(prev => prev.filter(item => item.id !== cleanId && item.id !== taskId));
-              showToast('Đã xóa nhiệm vụ khỏi danh sách báo cáo tuần!');
-            }}
-            onOpenStandaloneKanban={() => setIsStandaloneTaskKanbanOpen(true)}
-          />
-        </div>
-      ) : (
-        <>
-          {/* THANH CÔNG CỤ CỐ ĐỊNH */}
-          <Toolbar
-            metadata={metadata}
-            setMetadata={setMetadata}
-            recentlyCreatedWeek={recentlyCreatedWeek}
-            onSync={handleSync}
-            onReset={handleReset}
-            onRestore={handleRestore}
-            syncedAt={syncedAt}
-            totalTasks={table1.length + table2.length}
-            onGenerateWord={handleGenerateWord}
-            onOpenPreview={() => setIsPreviewOpen(true)}
-            onOpenGuide={() => setIsGuideOpen(true)}
-            isLoading={isLoading}
-            onImportFile={handleImportFile}
-            onExportExcel={handleExportExcel}
-            onClearAll={handleClearAllTasks}
-            currentUser={currentUser}
-            userPermission={userPermission}
-            onOpenLogin={() => setIsLoginOpen(true)}
-            onOpenHistory={() => setIsHistoryOpen(true)}
-            onOpenCarryOver={() => setIsCarryOverOpen(true)}
-            onOpenKanbanPlanner={() => setIsKanbanPlannerOpen(true)}
-            onOpenStandaloneTaskKanban={() => {
-              setStandaloneTaskInitialTab('management');
-              setIsStandaloneTaskKanbanOpen(true);
-            }}
-            onOpenAdmin={() => setIsAdminOpen(true)}
-            onOpenShare={() => setIsShareOpen(true)}
-            onSave={handleSaveReport}
-            onSwitchToPersonalReport={() => {
-              if (!currentUser) return;
-              setReportType('SINGLE');
-              const personalReportId = `rpt_${currentUser.id}_w${metadata.tuan}_${metadata.nam}`;
-              loadReportFromDB(currentUser.department_id, metadata.tuan, metadata.nam, personalReportId);
-              showToast(`Đã chuyển sang Báo cáo Cá nhân của bạn cho Tuần ${metadata.tuan}!`);
-            }}
-            reportType={reportType}
-            activeTeamCode={activeTeamCode}
-            onOpenReportChoice={() => setIsChoiceModalOpen(true)}
-            onSelectTeamCode={(team) => {
-              setActiveTeamCode(team);
-              showToast(`Đã chuyển sang góc nhìn: ${team === 'VAN_THU' ? 'Tổ Văn thư - Lưu trữ' : team === 'CDS' ? 'Tổ Chuyển đổi số' : 'Master Tổng Hợp NĐ30'}`);
-            }}
-            onOpenDocInspectionModal={() => setIsDocInspectionModalOpen(true)}
-            onOpenSignatureSetup={() => setIsSignatureSetupOpen(true)}
-            onOpenApprovalChain={() => setIsApprovalChainOpen(true)}
-            onOpenDigitalSignature={() => setIsDigitalSignatureOpen(true)}
-            onOpenMonthlyReport={() => setIsMonthlyReportOpen(true)}
-          />
-
-          {/* NỘI DUNG CHÍNH (Layout Grid Editor) */}
-          <main className="flex-1 overflow-y-auto lg:overflow-hidden flex flex-col lg:grid lg:grid-cols-12 gap-0 relative min-h-0">
-            {!hasLoadedData ? (
-              /* Màn hình khởi tạo chưa có dữ liệu */
-              <div className="col-span-12 flex flex-col items-center justify-center p-4 sm:p-8 bg-slate-50/80 dark:bg-slate-950/90 overflow-y-auto transition-colors duration-300">
-                <div className="max-w-4xl w-full bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xl p-4 sm:p-8 space-y-6 text-center transition-colors duration-300">
-                  <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-blue-50 dark:bg-slate-800 text-[#005dac] dark:text-blue-400 border border-blue-100 dark:border-slate-700 shadow-2xs mb-2">
-                    <FileSpreadsheet className="w-8 h-8" />
-                  </div>
-
-                  <div>
-                    <h2 className="text-xl font-extrabold text-[#001e30] dark:text-white tracking-tight">
-                      BÁO CÁO TUẦN {metadata.tuan}/{metadata.nam} - {currentUser?.department_name || 'ĐƠN VỊ'}
-                    </h2>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-xl mx-auto leading-relaxed">
-                      Chưa có dữ liệu báo cáo cho tuần này. Bạn có thể tạo báo cáo mới, lập kế hoạch dạng Kanban kéo thả, kế thừa nhiệm vụ dở dang từ tuần trước hoặc import từ tệp Excel.
-                    </p>
-                  </div>
-
-                  {/* Action buttons */}
-                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 max-w-3xl mx-auto pt-2">
-                    <button
-                      onClick={handleStartBlankReport}
-                      className="flex flex-col items-center justify-center p-4 bg-gradient-to-br from-blue-600 to-[#005dac] hover:from-blue-700 hover:to-[#004786] text-white rounded-xl shadow-md cursor-pointer transition-all hover:scale-[1.02] group"
-                    >
-                      <PlusCircle className="w-6 h-6 text-blue-100 mb-1.5 group-hover:scale-110 transition-transform" />
-                      <span className="font-bold text-xs">📝 Tạo Báo Cáo Mới</span>
-                      <span className="text-[10px] text-blue-100 mt-0.5">Soạn thảo trắng sạch</span>
-                    </button>
-
-                    <button
-                      onClick={() => setIsKanbanPlannerOpen(true)}
-                      className="flex flex-col items-center justify-center p-4 bg-gradient-to-br from-indigo-600 via-indigo-700 to-purple-700 hover:from-indigo-700 hover:to-purple-800 text-white rounded-xl shadow-md cursor-pointer transition-all hover:scale-[1.02] group"
-                    >
-                      <Layout className="w-6 h-6 text-purple-200 mb-1.5 group-hover:scale-110 transition-transform" />
-                      <span className="font-bold text-xs">🎯 Kế Hoạch Kanban</span>
-                      <span className="text-[10px] text-purple-200 mt-0.5">Phân loại kéo thả mượt mà</span>
-                    </button>
-
-                    <button
-                      onClick={() => setIsCarryOverOpen(true)}
-                      className="flex flex-col items-center justify-center p-4 bg-gradient-to-br from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-white rounded-xl shadow-md cursor-pointer transition-all hover:scale-[1.02] group"
-                    >
-                      <Sparkles className="w-6 h-6 text-amber-100 mb-1.5 group-hover:scale-110 transition-transform" />
-                      <span className="font-bold text-xs">⚡ Kế thừa Nhiệm vụ</span>
-                      <span className="text-[10px] text-amber-100 mt-0.5">Lấy việc dở dang tuần trước</span>
-                    </button>
-
-                    <label className="flex flex-col items-center justify-center p-4 bg-slate-800 hover:bg-slate-900 text-white rounded-xl shadow-md cursor-pointer transition-all hover:scale-[1.02] group">
-                      <input
-                        type="file"
-                        accept=".xlsx,.xls,.csv"
-                        onChange={(e) => {
-                          if (e.target.files && e.target.files[0]) {
-                            handleImportFile(e.target.files[0]);
-                            e.target.value = '';
-                          }
-                        }}
-                        className="hidden"
-                      />
-                      <Upload className="w-6 h-6 text-amber-300 mb-1.5 group-hover:bounce" />
-                      <span className="font-bold text-xs">Import File Excel</span>
-                      <span className="text-[10px] text-slate-300 mt-0.5">Đọc &amp; điền Form Word</span>
-                    </label>
-                  </div>
-
-                  <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-center gap-4 text-xs">
-                    <button
-                      onClick={downloadExcelTemplate}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg border border-slate-300 transition-all font-medium cursor-pointer"
-                    >
-                      <Download className="w-4 h-4 text-emerald-600" />
-                      Tải Mẫu File Excel chuẩn (.xlsx)
-                    </button>
-
-                    <button
-                      onClick={handleLoadSampleData}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 rounded-lg border border-amber-200 transition-all font-medium cursor-pointer"
-                    >
-                      <Sparkles className="w-4 h-4 text-amber-600" />
-                      Nạp Dữ Liệu Thử Nghiệm (Demo)
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ) : (
-              /* MÀN HÌNH CHÍNH CÓ DỮ LIỆU */
-              <>
-                <TableEditor
-                  table1={table1}
-                  setTable1={setTable1}
-                  table2={table2}
-                  setTable2={setTable2}
-                  currentUser={currentUser}
-                  highlightedRowId={highlightedRowId}
-                  tuan={metadata.tuan}
-                  tuanTiep={metadata.tuan_tiep}
-                  nam={metadata.nam}
-                  isReadOnly={userPermission === 'VIEW'}
-                  onOpenProofModal={(row) => setPendingMainProofTask(row)}
-                  onOpenDetailModal={(row, mode) => {
-                    setActiveMainDetailTask({
-                      id: row.id,
-                      noi_dung: row.noi_dung,
-                      nhom: row.nhom,
-                      thoi_gian: row.thoi_gian,
-                      trien_khai: row.trien_khai,
-                      tien_do: row.tien_do,
-                      san_pham: row.san_pham,
-                      file_minh_chung: row.file_minh_chung,
-                      file_original_name: row.file_original_name,
-                      source: 'unfinished_table1'
-                    });
-                    setActiveMainDetailMode(mode);
-                  }}
-                  onClearTable1={handleClearTable1}
-                  onClearTable2={handleClearTable2}
-                  reportType={reportType}
-                  activeTeamCode={activeTeamCode}
-                  docInspectionStats={docInspectionStats}
-                  setDocInspectionStats={setDocInspectionStats}
-                  consolidatedMeta={consolidatedMeta}
-                  setConsolidatedMeta={setConsolidatedMeta}
-                  metadata={metadata}
-                  setMetadata={setMetadata}
-                  onSaveReport={handleSaveReport}
-                />
-
-                <ValidationPanel
-                  errors={validationErrors}
-                  onScrollToRow={handleScrollToRow}
-                  table1={table1}
-                />
-              </>
-            )}
-          </main>
-
-          {/* THANH TRẠNG THÁI CỐ ĐỊNH */}
-          <Footer table1={table1} table2={table2} />
-        </>
-      )}
+      {/* DRAWER THƯ VIỆN NHIỆM VỤ LẶP LẠI (DB-BACKED) */}
+      <RecurringLibraryDrawer
+        isOpen={isRecurringLibraryOpen}
+        onClose={() => setIsRecurringLibraryOpen(false)}
+        isLeaderOrAdmin={currentUser?.role === 'ADMIN' || currentUser?.role === 'LEADER'}
+        onInsertToTable1={(tpl) => {
+          setTable1((prev) => [
+            ...prev,
+            {
+              id: `t1_rec_${Date.now()}`,
+              noi_dung: tpl.noi_dung,
+              nhom: tpl.category === 'Đột xuất' ? 'Đột xuất' : 'Thường xuyên',
+              thoi_gian: tpl.thoi_gian || 'Thường xuyên',
+              trien_khai: tpl.trien_khai || '',
+              tien_do: 'Đang thực hiện',
+              san_pham: tpl.san_pham || '',
+              is_recurring: true,
+              is_starred: true,
+              team_code: reportType === 'CONSOLIDATED_OFFICE' ? (activeTeamCode === 'CDS' ? 'CDS' : 'VAN_THU') : undefined,
+              isEdited: true
+            }
+          ]);
+          setHasLoadedData(true);
+        }}
+        onInsertToTable2={(tpl) => {
+          setTable2((prev) => [
+            ...prev,
+            {
+              id: `t2_rec_${Date.now()}`,
+              noi_dung: tpl.noi_dung,
+              nhom: tpl.category === 'Đột xuất' ? 'Đột xuất' : 'Thường xuyên',
+              thoi_gian_du_kien: tpl.thoi_gian || 'Thường xuyên',
+              san_pham_du_kien: tpl.san_pham || '',
+              is_recurring: true,
+              is_starred: true,
+              team_code: reportType === 'CONSOLIDATED_OFFICE' ? (activeTeamCode === 'CDS' ? 'CDS' : 'VAN_THU') : undefined,
+              isEdited: true
+            }
+          ]);
+          setHasLoadedData(true);
+        }}
+      />
 
       {/* MODAL XEM TRƯỚC / IN / TẢI BÁO CÁO */}
       <PreviewModal
@@ -1469,10 +1860,11 @@ export default function App() {
         docInspectionStats={docInspectionStats}
         consolidatedMeta={consolidatedMeta}
         reportSignatures={reportSignatures}
+        onOpenDigitalSignature={() => setIsDigitalSignatureOpen(true)}
         currentAccountId={currentUser?.id}
         onFinalizeReportSuccess={() => {
-          showToast('🎉 Báo cáo tuần đã được CHỐT THÀNH CÔNG!');
-          setMetadata(prev => ({ ...prev, approval_status: 'APPROVED', status: 'APPROVED' }));
+          showToast('🎉 Báo cáo tuần đã được CHỐT THÀNH CÔNG!', 'success');
+          setMetadata(prev => ({ ...prev, approval_status: 'APPROVED', status: 'APPROVED' } as any));
         }}
       />
 
@@ -1499,7 +1891,8 @@ export default function App() {
         onSelectReport={handleSelectReportFromHistory}
         onOpenDigitalSignature={() => setIsDigitalSignatureOpen(true)}
         onRequestCarryOver={(reportId, week, year) => {
-          setMetadata(prev => ({ ...prev, tuan: week, tuan_tiep: week + 1, nam: year }));
+          const nextIso = getNextIsoWeek(week, year);
+          setMetadata(prev => ({ ...prev, tuan: week, tuan_tiep: nextIso.week, nam: year }));
           setIsHistoryOpen(false);
           setIsCarryOverOpen(true);
         }}
@@ -1582,9 +1975,10 @@ export default function App() {
         task={activeMainDetailTask}
         onClose={() => setActiveMainDetailTask(null)}
         onSave={(updatedTask) => {
+          const cleanUpdatedId = String(updatedTask.id || '').replace(/^t1_/, '').replace(/^t2_/, '');
           setTable1(prev =>
             prev.map(t =>
-              t.id === updatedTask.id
+              t.id === updatedTask.id || t.id === cleanUpdatedId
                 ? {
                   ...t,
                   noi_dung: updatedTask.noi_dung,
@@ -1600,6 +1994,7 @@ export default function App() {
                 : t
             )
           );
+          showToast('Đã cập nhật thông tin nhiệm vụ!', 'success');
         }}
       />
 
@@ -1648,9 +2043,12 @@ export default function App() {
         initialTab={standaloneTaskInitialTab}
         onClose={() => {
           setIsStandaloneTaskKanbanOpen(false);
-          // Refresh weekly report data in case tasks were assigned/completed
           if (currentUser) {
-            loadReportFromDB(currentUser.department_id, metadata.tuan, metadata.nam);
+            if (reportType === 'CONSOLIDATED_OFFICE') {
+              loadConsolidatedReport(metadata.tuan, metadata.nam, activeTeamCode);
+            } else {
+              loadReportFromDB(currentUser.department_id, metadata.tuan, metadata.nam);
+            }
           }
         }}
         currentAccount={currentUser}
@@ -1713,7 +2111,11 @@ export default function App() {
           onClose={() => setIsDigitalSignatureOpen(false)}
           onSuccess={(signature) => {
             setReportSignatures(prev => [...prev, signature]);
-            showToast('🎉 Ký số và Phê duyệt Báo cáo tuần thành công!');
+            showToast('🎉 Ký số và Phê duyệt Báo cáo tuần thành công!', 'success');
+          }}
+          onRejectSuccess={(reason) => {
+            setMetadata(prev => ({ ...prev, approval_status: 'RETURNED', status: 'DRAFT', rejection_reason: reason } as any));
+            showToast('Đã trả lại báo cáo cho người lập kèm lý do chỉnh sửa.', 'warning');
           }}
           onOpenSignatureSetup={() => setIsSignatureSetupOpen(true)}
         />

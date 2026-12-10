@@ -13,19 +13,19 @@ const currentDir = typeof __dirname !== 'undefined'
  * Tuân thủ quy tắc BR01 - BR15 & Thể thức văn bản hành chính Việt Nam (Nghị định 30/2020/NĐ-CP)
  */
 export function createDocxReport(data) {
-  const templatePath = process.env.TEMPLATE_PATH || path.join(currentDir, '../../templates/report_template.docx');
-
-  // Luôn tạo file zip mẫu mới nhất chuẩn thể thức theo mẫu ảnh
-  const zip = createMinimalDocxZip();
-
-  try {
-    const templateDir = path.dirname(templatePath);
-    if (!fs.existsSync(templateDir)) {
-      fs.mkdirSync(templateDir, { recursive: true });
+  let zip;
+  const customTemplatePath = process.env.TEMPLATE_PATH;
+  if (customTemplatePath && fs.existsSync(customTemplatePath)) {
+    try {
+      const content = fs.readFileSync(customTemplatePath);
+      zip = new PizZip(content);
+    } catch (e) {
+      console.warn('Không thể đọc TEMPLATE_PATH tùy chỉnh, chuyển về template chuẩn trong bộ nhớ:', e.message);
+      zip = createMinimalDocxZip();
     }
-    fs.writeFileSync(templatePath, zip.generate({ type: 'nodebuffer', compression: 'DEFLATE' }));
-  } catch (e) {
-    console.warn('Không thể lưu file report_template.docx đĩa:', e.message);
+  } else {
+    // Khởi tạo trực tiếp trong bộ nhớ (không ghi đè ổ đĩa, tương thích 100% Vercel Serverless read-only FS)
+    zip = createMinimalDocxZip();
   }
 
   const doc = new Docxtemplater(zip, {

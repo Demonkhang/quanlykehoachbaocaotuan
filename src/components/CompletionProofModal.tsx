@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { CheckCircle2, Upload, FileText, AlertCircle, X, Check, Loader2, Paperclip, FileCheck } from 'lucide-react';
+import { authFetch } from '../services/api';
 
 interface CompletionProofModalProps {
   isOpen: boolean;
@@ -27,7 +28,7 @@ export function CompletionProofModal({ isOpen, taskTitle, onClose, onConfirm }: 
       const formData = new FormData();
       formData.append('file', selectedFile);
 
-      const res = await fetch('/api/upload-evidence', {
+      const res = await authFetch('/api/upload-evidence', {
         method: 'POST',
         body: formData
       });

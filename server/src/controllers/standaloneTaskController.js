@@ -1,7 +1,15 @@
 import { db } from '../db.js';
+import { logAudit } from '../services/auditService.js';
+
+async function generateUniqueTaskCode(year, offset = 0) {
+  const row = await db.prepare('SELECT COUNT(*) as c FROM standalone_tasks').get();
+  const base = Number(row?.c || 0) + 1 + offset;
+  const suffix = Math.random().toString(36).substring(2, 5).toUpperCase();
+  return `NV-${year}-${String(base).padStart(3, '0')}-${suffix}`;
+}
 
 /**
- * Lấy danh sách nhiệm vụ từ Kho Nhiệm Vụ Chung Độc Lập
+ * Lấy danh sách nhiệm vụ từ Kho Nhiệm Vụ Chung Độc Lập (đã tối ưu bỏ N+1 query)
  */
 export async function getTasks(req, res) {
   try {
@@ -21,40 +29,49 @@ export async function getTasks(req, res) {
 
     const params = [];
     if (account_id) {
-      query += ` WHERE (t.current_assignee_id = ? OR t.assigned_assignees LIKE '%' || ? || '%' OR t.created_by = ? OR t.current_assigner_id = ?)`;
-      params.push(account_id, account_id, account_id, account_id);
+      query += ` WHERE (t.current_assignee_id = ? OR t.assigned_assignees LIKE ? OR t.created_by = ? OR t.current_assigner_id = ?)`;
+      params.push(account_id, `%"${account_id}"%`, account_id, account_id);
     }
 
-    query += ` ORDER BY t.created_at DESC`;
+    query += ` ORDER BY t.created_at DESC LIMIT 300`;
 
     const tasks = await db.prepare(query).all(...params);
-    
-    // Attach history & extensions
-    const result = await Promise.all(tasks.map(async task => {
-      const history = await db.prepare(`
-        SELECT h.*, 
-               u_from.full_name as assigner_name, 
-               u_to.full_name as assignee_name
+    if (tasks.length === 0) {
+      return res.json({ success: true, tasks: [] });
+    }
+
+    const [allHistory, allExtensions] = await Promise.all([
+      db.prepare(`
+        SELECT h.*, u_from.full_name as assigner_name, u_to.full_name as assignee_name
         FROM task_assignment_history h
         LEFT JOIN accounts u_from ON h.assigner_id = u_from.id
         LEFT JOIN accounts u_to ON h.assignee_id = u_to.id
-        WHERE h.task_id = ?
         ORDER BY h.assigned_at ASC
-      `).all(task.id);
-
-      const extensions = await db.prepare(`
+      `).all(),
+      db.prepare(`
         SELECT e.*, u.full_name as requester_name
         FROM task_extensions e
         LEFT JOIN accounts u ON e.requester_id = u.id
-        WHERE e.task_id = ?
         ORDER BY e.created_at DESC
-      `).all(task.id);
+      `).all()
+    ]);
 
-      return {
-        ...task,
-        history,
-        extensions
-      };
+    const historyByTask = new Map();
+    for (const h of allHistory) {
+      if (!historyByTask.has(h.task_id)) historyByTask.set(h.task_id, []);
+      historyByTask.get(h.task_id).push(h);
+    }
+
+    const extByTask = new Map();
+    for (const e of allExtensions) {
+      if (!extByTask.has(e.task_id)) extByTask.set(e.task_id, []);
+      extByTask.get(e.task_id).push(e);
+    }
+
+    const result = tasks.map((task) => ({
+      ...task,
+      history: historyByTask.get(task.id) || [],
+      extensions: extByTask.get(task.id) || []
     }));
 
     res.json({ success: true, tasks: result });
@@ -96,14 +113,14 @@ export async function getAccountsByPosition(req, res) {
  */
 export async function createTask(req, res) {
   try {
-    const { title, description, created_by, priority, due_date } = req.body;
+    const { title, description, priority, due_date } = req.body;
+    const created_by = req.user?.id || req.body.created_by;
     if (!title || !created_by) {
       return res.status(400).json({ success: false, error: 'Thiếu tên nhiệm vụ hoặc người tạo' });
     }
 
     const taskId = 'task_st_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
-    const count = await db.prepare('SELECT COUNT(*) as c FROM standalone_tasks').get().c + 1;
-    const taskCode = `NV-${new Date().getFullYear()}-${String(count).padStart(3, '0')}`;
+    const taskCode = await generateUniqueTaskCode(new Date().getFullYear());
 
     const stmt = db.prepare(`
       INSERT INTO standalone_tasks (
@@ -111,7 +128,7 @@ export async function createTask(req, res) {
       ) VALUES (?, ?, ?, ?, ?, ?, 'KHO_VIEC', ?)
     `);
 
-    await stmt.run(taskId, taskCode, title, description || '', created_by, priority || 'THUONG', due_date || null);
+    await stmt.run(taskId, taskCode, title.trim(), description || '', created_by, priority || 'THUONG', due_date || null);
 
     res.json({ success: true, task_id: taskId, task_code: taskCode });
   } catch (error) {
@@ -250,51 +267,94 @@ export async function requestExtension(req, res) {
 }
 
 /**
- * Duyệt Đề xuất Gia Hạn
+ * Lấy danh sách đề xuất gia hạn đang chờ duyệt (dành cho Lãnh đạo / Admin)
+ */
+export async function getPendingExtensions(req, res) {
+  try {
+    const userId = req.user?.id || req.query.account_id;
+    const isAdmin = req.user?.role === 'ADMIN';
+    let rows;
+    if (isAdmin) {
+      rows = await db.prepare(`
+        SELECT e.*, st.task_code, st.title as task_title, st.due_date as current_due_date,
+               u_req.full_name as requester_name, u_app.full_name as approver_name
+        FROM task_extensions e
+        JOIN standalone_tasks st ON e.task_id = st.id
+        LEFT JOIN accounts u_req ON e.requester_id = u_req.id
+        LEFT JOIN accounts u_app ON e.approver_id = u_app.id
+        WHERE e.status = 'PENDING'
+        ORDER BY e.created_at DESC
+      `).all();
+    } else {
+      rows = await db.prepare(`
+        SELECT e.*, st.task_code, st.title as task_title, st.due_date as current_due_date,
+               u_req.full_name as requester_name, u_app.full_name as approver_name
+        FROM task_extensions e
+        JOIN standalone_tasks st ON e.task_id = st.id
+        LEFT JOIN accounts u_req ON e.requester_id = u_req.id
+        LEFT JOIN accounts u_app ON e.approver_id = u_app.id
+        WHERE e.status = 'PENDING' AND (e.approver_id = ? OR st.current_assigner_id = ?)
+        ORDER BY e.created_at DESC
+      `).all(userId, userId);
+    }
+    return res.json({ success: true, extensions: rows });
+  } catch (error) {
+    console.error('Lỗi getPendingExtensions:', error);
+    return res.status(500).json({ success: false, error: error.message });
+  }
+}
+
+/**
+ * Duyệt Đề xuất Gia Hạn (Kiểm tra quyền người duyệt + Atomic Batch)
  */
 export async function approveExtension(req, res) {
   try {
-    const { extension_id, approver_id, action } = req.body; // action: 'APPROVE' or 'REJECT'
+    const { extension_id, action } = req.body;
+    const approver_id = req.user?.id || req.body.approver_id;
     const ext = await db.prepare('SELECT * FROM task_extensions WHERE id = ?').get(extension_id);
     if (!ext) return res.status(404).json({ success: false, error: 'Đề xuất không tồn tại' });
 
-    if (action === 'APPROVE') {
-      await db.prepare("UPDATE task_extensions SET status = 'APPROVED' WHERE id = ?").run(extension_id);
-      await db.prepare(`
-        UPDATE standalone_tasks 
-        SET due_date = ?, status = 'DANG_THUC_HIEN', updated_at = CURRENT_TIMESTAMP 
-        WHERE id = ?
-      `).run(ext.requested_due_date, ext.task_id);
-
-      await db.prepare(`
-        INSERT INTO notifications (id, recipient_account_id, sender_account_id, type, title, message)
-        VALUES (?, ?, ?, 'EXTENSION_APPROVED', ?, ?)
-      `).run(
-        'notif_' + Date.now(),
-        ext.requester_id,
-        approver_id,
-        `Gia hạn nhiệm vụ đã được phê duyệt`,
-        `Đề xuất gia hạn nhiệm vụ của bạn đã được chấp thuận. Hạn mới: ${ext.requested_due_date}.`
-      );
-    } else {
-      await db.prepare("UPDATE task_extensions SET status = 'REJECTED' WHERE id = ?").run(extension_id);
-      await db.prepare(`
-        UPDATE standalone_tasks 
-        SET status = 'DANG_THUC_HIEN', updated_at = CURRENT_TIMESTAMP 
-        WHERE id = ?
-      `).run(ext.task_id);
-
-      await db.prepare(`
-        INSERT INTO notifications (id, recipient_account_id, sender_account_id, type, title, message)
-        VALUES (?, ?, ?, 'EXTENSION_REJECTED', ?, ?)
-      `).run(
-        'notif_' + Date.now(),
-        ext.requester_id,
-        approver_id,
-        `Gia hạn nhiệm vụ bị từ chối`,
-        `Đề xuất gia hạn nhiệm vụ của bạn đã bị từ chối. Hạn cũ vẫn giữ nguyên: ${ext.old_due_date}.`
-      );
+    if (req.user && ext.approver_id !== req.user.id && req.user.role !== 'ADMIN' && req.user.role !== 'LEADER') {
+      return res.status(403).json({ success: false, error: 'Bạn không có quyền phê duyệt đề xuất gia hạn này' });
     }
+
+    const statements = [];
+    if (action === 'APPROVE') {
+      statements.push({ sql: "UPDATE task_extensions SET status = 'APPROVED' WHERE id = ?", params: [extension_id] });
+      statements.push({
+        sql: "UPDATE standalone_tasks SET due_date = ?, status = 'DANG_THUC_HIEN', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        params: [ext.requested_due_date, ext.task_id]
+      });
+      statements.push({
+        sql: "INSERT INTO notifications (id, recipient_account_id, sender_account_id, type, title, message) VALUES (?, ?, ?, 'EXTENSION_APPROVED', ?, ?)",
+        params: [
+          'notif_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
+          ext.requester_id,
+          approver_id,
+          'Gia hạn nhiệm vụ đã được phê duyệt',
+          `Đề xuất gia hạn nhiệm vụ của bạn đã được chấp thuận. Hạn mới: ${ext.requested_due_date}.`
+        ]
+      });
+    } else {
+      statements.push({ sql: "UPDATE task_extensions SET status = 'REJECTED' WHERE id = ?", params: [extension_id] });
+      statements.push({
+        sql: "UPDATE standalone_tasks SET status = 'DANG_THUC_HIEN', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        params: [ext.task_id]
+      });
+      statements.push({
+        sql: "INSERT INTO notifications (id, recipient_account_id, sender_account_id, type, title, message) VALUES (?, ?, ?, 'EXTENSION_REJECTED', ?, ?)",
+        params: [
+          'notif_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
+          ext.requester_id,
+          approver_id,
+          'Gia hạn nhiệm vụ bị từ chối',
+          `Đề xuất gia hạn nhiệm vụ của bạn đã bị từ chối. Hạn cũ vẫn giữ nguyên: ${ext.old_due_date}.`
+        ]
+      });
+    }
+
+    await db.batch(statements);
+    await logAudit({ req, action: action === 'APPROVE' ? 'EXTENSION_APPROVED' : 'EXTENSION_REJECTED', entityType: 'task_extension', entityId: extension_id });
 
     res.json({ success: true, message: action === 'APPROVE' ? 'Đã duyệt gia hạn' : 'Đã từ chối gia hạn' });
   } catch (error) {
@@ -304,11 +364,12 @@ export async function approveExtension(req, res) {
 }
 
 /**
- * Báo cáo Hoàn Thành Nhiệm Vụ & Tự động đồng bộ sang tất cả tài khoản liên quan
+ * Báo cáo Hoàn Thành Nhiệm Vụ & Tự động đồng bộ (Đã sửa status 'HOAN_THANH' khớp CHECK constraint)
  */
 export async function completeTask(req, res) {
   try {
-    const { task_id, account_id, completion_proof, proof_file_url } = req.body;
+    const { task_id, completion_proof, proof_file_url } = req.body;
+    const account_id = req.user?.id || req.body.account_id;
     if (!task_id) {
       return res.status(400).json({ success: false, error: 'Thiếu mã nhiệm vụ' });
     }
@@ -318,10 +379,9 @@ export async function completeTask(req, res) {
       return res.status(404).json({ success: false, error: 'Không tìm thấy nhiệm vụ' });
     }
 
-    // Update standalone task status to DA_HOAN_THANH
     await db.prepare(`
       UPDATE standalone_tasks 
-      SET status = 'DA_HOAN_THANH',
+      SET status = 'HOAN_THANH',
           completion_proof = ?,
           proof_file_url = COALESCE(NULLIF(?, ''), proof_file_url),
           completed_at = CURRENT_TIMESTAMP,
@@ -837,63 +897,62 @@ export async function dismissPoolTask(req, res) {
 }
 
 /**
- * Import hàng loạt nhiệm vụ từ Excel Sổ Văn Bản Đến vào Kho Chung
+ * Import hàng loạt nhiệm vụ từ Excel Sổ Văn Bản Đến vào Kho Chung (Atomic Batch + Kiểm tra quyền thực tế)
  */
 export async function batchImportTasks(req, res) {
   try {
-    const { tasks, created_by } = req.body;
+    const { tasks } = req.body;
+    const created_by = req.user?.id || req.body.created_by;
     if (!Array.isArray(tasks) || tasks.length === 0 || !created_by) {
       return res.status(400).json({ success: false, error: 'Thiếu danh sách nhiệm vụ hoặc người tạo' });
     }
 
-    // Kiểm tra quyền: Chỉ vai trò Văn thư mới có quyền Import dữ liệu
     const creator = await db.prepare('SELECT id, role, position_level, username FROM accounts WHERE id = ?').get(created_by);
-    const isVanThu = creator && (creator.position_level === 'VAN_THU' || creator.role === 'VAN_THU' || creator.username === 'vanthu');
-    if (!isVanThu) {
-      return res.status(403).json({ success: false, error: 'Chỉ tài khoản có vai trò Văn thư mới có quyền import dữ liệu từ Excel' });
+    const isAllowed = creator && (creator.position_level === 'VAN_THU' || creator.role === 'VAN_THU' || creator.role === 'ADMIN' || creator.username === 'vanthu');
+    if (!isAllowed) {
+      return res.status(403).json({ success: false, error: 'Chỉ tài khoản có vai trò Văn thư hoặc Quản trị mới có quyền import dữ liệu từ Excel' });
     }
 
-    let importedCount = 0;
     const currentYear = new Date().getFullYear();
+    const countRow = await db.prepare('SELECT COUNT(*) as c FROM standalone_tasks').get();
+    let seq = Number(countRow?.c || 0);
 
-    const insertStmt = db.prepare(`
-      INSERT INTO standalone_tasks (
-        id, task_code, title, description, created_by, priority, status, due_date
-      ) VALUES (?, ?, ?, ?, ?, ?, 'KHO_VIEC', ?)
-    `);
+    const statements = [];
+    let importedCount = 0;
 
-    db.exec('BEGIN TRANSACTION;');
+    for (const t of tasks) {
+      if (!t.title || !t.title.trim()) continue;
+      seq += 1;
+      const taskId = 'task_st_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7) + '_' + importedCount;
+      const suffix = Math.random().toString(36).substring(2, 5).toUpperCase();
+      const taskCode = t.task_code || `NV-${currentYear}-${String(seq).padStart(3, '0')}-${suffix}`;
 
-    try {
-      for (const t of tasks) {
-        if (!t.title || !t.title.trim()) continue;
-
-        const count = await db.prepare('SELECT COUNT(*) as c FROM standalone_tasks').get().c + 1;
-        const taskId = 'task_st_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7) + '_' + importedCount;
-        
-        let taskCode = t.task_code;
-        if (!taskCode) {
-          taskCode = `NV-${currentYear}-${String(count).padStart(3, '0')}`;
-        }
-
-        await insertStmt.run(
+      statements.push({
+        sql: `
+          INSERT INTO standalone_tasks (
+            id, task_code, title, description, created_by, priority, status, due_date, current_assignee_id
+          ) VALUES (?, ?, ?, ?, ?, ?, 'KHO_VIEC', ?, ?)
+        `,
+        params: [
           taskId,
           taskCode,
           t.title.trim(),
           t.description || '',
           created_by,
           t.priority || 'THUONG',
-          t.due_date || null
-        );
-        importedCount++;
-      }
-
-      db.exec('COMMIT;');
-      res.json({ success: true, count: importedCount, message: `Đã import thành công ${importedCount} nhiệm vụ vào Kho Chung!` });
-    } catch (err) {
-      db.exec('ROLLBACK;');
-      throw err;
+          t.due_date || null,
+          t.assignee_id || null
+        ]
+      });
+      importedCount++;
     }
+
+    if (statements.length > 0) {
+      await db.batch(statements);
+    }
+
+    await logAudit({ req, action: 'BATCH_IMPORT_TASKS', entityType: 'standalone_tasks', details: { count: importedCount } });
+    res.json({ success: true, count: importedCount, message: `Đã import thành công ${importedCount} nhiệm vụ vào Kho Chung!` });
   } catch (error) {
     console.error('Lỗi batchImportTasks standalone:', error);
     res.status(500).json({ success: false, error: error.message });

@@ -1,35 +1,36 @@
 import React, { useState, useRef, useEffect } from 'react';
 import {
-  RefreshCw,
-  RotateCcw,
+  ChevronLeft,
+  ChevronRight,
+  SlidersHorizontal,
+  Save,
+  ChevronDown,
   FileText,
   FileSpreadsheet,
   Printer,
+  Download,
   Upload,
   History,
-  Sparkles,
-  User,
-  ShieldCheck,
-  Save,
-  Layout,
   Share2,
-  Users,
+  Send,
+  FileSignature,
   ArrowRight,
+  RotateCcw,
   Trash2,
+  MoreHorizontal,
+  RefreshCw,
+  Undo2,
+  Redo2,
+  CheckCircle2,
+  Clock,
   MessageCircle,
-  Calendar,
-  ChevronDown,
-  Sliders,
-  Menu,
-  X,
-  FileDown,
-  Zap,
-  Download,
-  Settings
+  ClipboardList,
+  Sparkles,
+  CalendarRange
 } from 'lucide-react';
-import { ReportMetadata, toInputDate, getWeekDates } from '../utils/reportUtils';
+import { ReportMetadata, toInputDate } from '../utils/reportUtils';
+import { getNextIsoWeek, getPrevIsoWeek, getIsoWeekDateRange } from '../utils/weekUtils';
 import { UserProfile } from './LoginModal';
-import { isUserVanThu } from './StandaloneTaskKanbanModal';
 
 interface ToolbarProps {
   metadata: ReportMetadata;
@@ -70,33 +71,35 @@ interface ToolbarProps {
   onOpenDigitalSignature?: () => void;
   onOpenSignatureSetup?: () => void;
   onOpenMonthlyReport?: () => void;
+
+  // Phase 3 & 4 additions
+  isDirty?: boolean;
+  isAutoSaving?: boolean;
+  approvalStatus?: string;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  onUndo?: () => void;
+  onRedo?: () => void;
+  onOpenAiAssistant?: () => void;
 }
 
 export const Toolbar: React.FC<ToolbarProps> = ({
   metadata,
   setMetadata,
-  recentlyCreatedWeek,
   onSync,
-  onReset,
   onRestore,
   syncedAt,
-  totalTasks,
   onGenerateWord,
   onOpenPreview,
-  onOpenGuide,
   isLoading,
   onImportFile,
   onExportExcel,
   onClearAll,
   onOpenSendZalo,
   currentUser,
-  userPermission = 'OWNER',
-  onOpenLogin,
+  userPermission,
   onOpenHistory,
   onOpenCarryOver,
-  onOpenKanbanPlanner,
-  onOpenStandaloneTaskKanban,
-  onOpenAdmin,
   onOpenShare,
   onSave,
   onSwitchToPersonalReport,
@@ -107,853 +110,556 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   onOpenDocInspectionModal,
   onOpenApprovalChain,
   onOpenDigitalSignature,
-  onOpenSignatureSetup,
-  onOpenMonthlyReport
+  onOpenMonthlyReport,
+  isDirty = false,
+  isAutoSaving = false,
+  approvalStatus = 'DRAFT',
+  canUndo = false,
+  canRedo = false,
+  onUndo,
+  onRedo,
+  onOpenAiAssistant
 }) => {
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [openMenu, setOpenMenu] = useState<'meta' | 'workflow' | 'export' | 'more' | null>(null);
+  const barRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Dropdown States
-  const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
-  const [isDataMenuOpen, setIsDataMenuOpen] = useState(false);
-  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-  const [mobileMenuTab, setMobileMenuTab] = useState<'actions' | 'export' | 'settings'>('actions');
-
-  const exportMenuRef = useRef<HTMLDivElement>(null);
-  const dataMenuRef = useRef<HTMLDivElement>(null);
-
-  const isReadOnly = userPermission === 'VIEW';
-  const canShare = (userPermission === 'OWNER' || userPermission === 'ADMIN') && onOpenShare;
-
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      onImportFile(e.target.files[0]);
-      e.target.value = '';
-    }
-  };
-
-  // Close menus on click outside
   useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
-      if (exportMenuRef.current && !exportMenuRef.current.contains(event.target as Node)) {
-        setIsExportMenuOpen(false);
-      }
-      if (dataMenuRef.current && !dataMenuRef.current.contains(event.target as Node)) {
-        setIsDataMenuOpen(false);
+    const onDocClick = (e: MouseEvent) => {
+      if (barRef.current && !barRef.current.contains(e.target as Node)) {
+        setOpenMenu(null);
       }
     };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenMenu(null);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    window.addEventListener('keydown', onEsc);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      window.removeEventListener('keydown', onEsc);
+    };
   }, []);
 
+  const isReadOnly = userPermission === 'VIEW' || (approvalStatus === 'APPROVED' && currentUser?.role !== 'ADMIN');
+  const isSharedOther =
+    metadata.account_id && currentUser && metadata.account_id !== currentUser.id;
+
+  const updateWeekAndYear = (nextWeek: number, nextYear: number) => {
+    const range = getIsoWeekDateRange(nextWeek, nextYear);
+    const nextIso = getNextIsoWeek(nextWeek, nextYear);
+    setMetadata((prev) => ({
+      ...prev,
+      tuan: nextWeek,
+      nam: nextYear,
+      tuan_tiep: nextIso.week,
+      tu_ngay: range.tu_ngay,
+      den_ngay: range.den_ngay
+    }));
+  };
+
+  const handlePrevWeek = () => {
+    const prev = getPrevIsoWeek(Number(metadata.tuan || 1), Number(metadata.nam || new Date().getFullYear()));
+    updateWeekAndYear(prev.week, prev.year);
+  };
+
+  const handleNextWeek = () => {
+    const next = getNextIsoWeek(Number(metadata.tuan || 1), Number(metadata.nam || new Date().getFullYear()));
+    updateWeekAndYear(next.week, next.year);
+  };
+
+  const statusBadge = () => {
+    if (approvalStatus === 'APPROVED') {
+      return (
+        <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+          Đã phê duyệt
+        </span>
+      );
+    }
+    if (approvalStatus === 'PENDING_APPROVAL' || approvalStatus === 'PARTIALLY_SIGNED') {
+      return (
+        <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+          Chờ duyệt
+        </span>
+      );
+    }
+    if (approvalStatus === 'RETURNED') {
+      return (
+        <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
+          Trả lại sửa
+        </span>
+      );
+    }
+    return null;
+  };
+
+  const currentYear = new Date().getFullYear();
+  const yearOptions = Array.from({ length: 6 }, (_, i) => currentYear - 2 + i);
+
   return (
-    <div className="flex flex-col w-full sticky top-[49px] z-40 shadow-xl border-b border-slate-800/80 bg-slate-900/95 backdrop-blur-xl text-slate-100 transition-all duration-300">
-      <input
-        type="file"
-        ref={fileInputRef}
-        onChange={handleFileChange}
-        accept=".xlsx,.xls,.csv"
-        className="hidden"
-      />
-
-      {/* BANNER THÔNG BÁO BÁO CÁO DÙNG CHUNG */}
-      {userPermission && userPermission !== 'OWNER' && userPermission !== 'ADMIN' && (
-        <div className="bg-indigo-950/80 text-indigo-200 px-4 py-1.5 flex items-center justify-between text-xs font-semibold border-b border-indigo-800/50">
-          <div className="flex items-center gap-2">
-            <Users className="w-4 h-4 text-indigo-400 shrink-0" />
-            <span className="truncate">
-              👥 <strong>Báo cáo Dùng chung</strong> của <strong className="text-white">{metadata.nguoi_lap || 'Tổ trưởng'}</strong> (Quyền: <span className="text-amber-300 font-bold">{userPermission === 'EDIT' ? 'CHỈNH SỬA' : 'XEM'}</span>)
-            </span>
-          </div>
-
+    <div ref={barRef} className="shrink-0 z-20 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 transition-colors">
+      {/* Shared Report Context Strip (chỉ hiển thị khi đang mở báo cáo của người khác) */}
+      {isSharedOther && (
+        <div className="px-4 py-1.5 bg-indigo-50 dark:bg-indigo-950/60 border-b border-indigo-200/80 dark:border-indigo-900 flex items-center justify-between gap-2 text-xs text-indigo-800 dark:text-indigo-200">
+          <span>
+            Đang mở báo cáo của <strong>{metadata.nguoi_lap || 'đồng nghiệp'}</strong> (Quyền:{' '}
+            <strong>{userPermission === 'EDIT' ? 'Chỉnh sửa' : userPermission === 'ADMIN' ? 'Quản trị' : 'Chỉ xem'}</strong>)
+          </span>
           {onSwitchToPersonalReport && (
             <button
+              type="button"
               onClick={onSwitchToPersonalReport}
-              className="px-2.5 py-1 bg-indigo-600/80 hover:bg-indigo-600 text-white rounded-lg text-[11px] font-bold cursor-pointer transition-all border border-indigo-400/40 flex items-center gap-1 shrink-0"
+              className="px-2.5 py-0.5 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] cursor-pointer"
             >
-              <span>Báo cáo Cá nhân</span>
-              <ArrowRight className="w-3.5 h-3.5" />
+              Về báo cáo của tôi
             </button>
           )}
         </div>
       )}
 
-      {/* ================= DESKTOP & TABLET TWO-TIER NAVBAR (MD & LG SCREENS) ================= */}
-      <div className="hidden md:flex flex-col px-3 py-1.5 gap-1.5 border-b border-slate-800/60">
-        
-        {/* ROW 1: NGỮ CẢNH BÁO CÁO & THỜI GIAN (CONTEXT BAR) */}
-        <div className="flex items-center justify-between gap-2 overflow-x-auto py-0.5 scrollbar-none">
-          <div className="flex items-center gap-2 shrink-0">
-            
-            {/* Account & Dept Badge */}
+      {/* Single-Row Clean 56px Action Bar */}
+      <div className="min-h-[54px] px-3 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2">
+        {/* LEFT: Week Stepper + Form Switcher + Metadata Popover */}
+        <div className="flex flex-wrap items-center gap-2">
+          {/* ISO Week Stepper */}
+          <div className="inline-flex items-center rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 p-0.5">
             <button
-              onClick={onOpenLogin}
-              className="flex items-center gap-1.5 px-2.5 py-1 bg-slate-800/90 hover:bg-slate-700/90 text-cyan-300 border border-slate-700/80 rounded-lg text-xs font-bold transition-all cursor-pointer shrink-0 shadow-xs"
-              title="Đổi tài khoản / Xem phòng ban"
+              type="button"
+              onClick={handlePrevWeek}
+              title="Tuần trước"
+              className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 cursor-pointer transition-colors"
             >
-              <User className="w-3.5 h-3.5 text-cyan-400" />
-              <span>{currentUser ? currentUser.department_code : 'Đăng nhập'}</span>
+              <ChevronLeft className="w-3.5 h-3.5" />
             </button>
-
-            {currentUser?.role === 'ADMIN' && (
-              <button
-                onClick={onOpenAdmin}
-                className="flex items-center gap-1 px-2 py-1 bg-purple-950/80 hover:bg-purple-900 text-purple-200 border border-purple-800/80 rounded-lg text-xs font-bold transition-all cursor-pointer shrink-0"
-                title="Quản trị hệ thống"
-              >
-                <ShieldCheck className="w-3.5 h-3.5 text-purple-400" />
-                <span>Quản trị</span>
-              </button>
-            )}
-
-            <button
-              onClick={onOpenHistory}
-              className="flex items-center gap-1 px-2.5 py-1 bg-slate-800/80 hover:bg-slate-700 text-slate-300 border border-slate-700/70 rounded-lg text-xs font-semibold transition-all cursor-pointer shrink-0"
-              title="Xem danh sách lịch sử báo cáo tuần"
-            >
-              <History className="w-3.5 h-3.5 text-blue-400" />
-              <span>Lịch sử</span>
-            </button>
-
-            <div className="h-4 w-px bg-slate-800 mx-0.5 shrink-0" />
-
-            {/* Tuần / Năm Capsule */}
-            <div className="flex items-center gap-1.5 bg-slate-950/80 border border-slate-800 px-2.5 py-0.5 rounded-lg text-xs shadow-inner shrink-0">
-              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-tight">Tuần</span>
-              <select
-                value={metadata.tuan}
-                onChange={(e) => {
-                  const newTuan = Number(e.target.value);
-                  const newDates = getWeekDates(newTuan, metadata.nam);
-                  setMetadata(prev => ({
-                    ...prev,
-                    tuan: newTuan,
-                    tuan_tiep: newTuan + 1,
-                    tu_ngay: newDates.tu_ngay,
-                    den_ngay: newDates.den_ngay
-                  }));
-                }}
-                className={`text-xs px-2 py-0.5 rounded-md font-bold cursor-pointer border outline-none ${
-                  metadata.tuan === recentlyCreatedWeek
-                    ? 'bg-emerald-600 text-white border-emerald-500 shadow-xs'
-                    : 'bg-slate-800 text-slate-100 border-slate-700 hover:border-slate-600'
-                }`}
-              >
-                {Array.from({ length: 52 }, (_, i) => i + 1).map((w) => (
-                  <option
-                    key={w}
-                    value={w}
-                    className={w === recentlyCreatedWeek ? 'font-bold text-emerald-400 bg-slate-900' : 'bg-slate-900 text-slate-100'}
-                  >
-                    {w === recentlyCreatedWeek ? `✨ Tuần ${w} (Mới)` : `Tuần ${w}`}
-                  </option>
-                ))}
-              </select>
-
-              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-tight ml-1">Năm</span>
-              <select
-                value={metadata.nam}
-                onChange={(e) => {
-                  const newNam = Number(e.target.value);
-                  const newDates = getWeekDates(metadata.tuan, newNam);
-                  setMetadata(prev => ({
-                    ...prev,
-                    nam: newNam,
-                    tu_ngay: newDates.tu_ngay,
-                    den_ngay: newDates.den_ngay
-                  }));
-                }}
-                className="bg-slate-800 border border-slate-700 rounded-md text-xs px-1.5 py-0.5 font-bold text-slate-100 cursor-pointer"
-              >
-                <option value={2024}>2024</option>
-                <option value={2025}>2025</option>
-                <option value={2026}>2026</option>
-                <option value={2027}>2027</option>
-              </select>
-
-              <div className="h-3 w-px bg-slate-800 mx-0.5" />
-
-              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-tight">Từ:</span>
-              <input
-                type="text"
-                value={metadata.tu_ngay !== undefined ? metadata.tu_ngay : getWeekDates(metadata.tuan, metadata.nam).tu_ngay}
-                onChange={(e) => setMetadata(prev => ({ ...prev, tu_ngay: e.target.value }))}
-                className="bg-slate-800 border border-slate-700 rounded-md text-xs px-1.5 py-0.5 font-semibold text-slate-100 w-22 text-center"
-                placeholder="dd/mm/yyyy"
-                title="Ngày bắt đầu tuần (Thứ 2)"
-              />
-
-              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-tight">Đến:</span>
-              <input
-                type="text"
-                value={metadata.den_ngay !== undefined ? metadata.den_ngay : getWeekDates(metadata.tuan, metadata.nam).den_ngay}
-                onChange={(e) => setMetadata(prev => ({ ...prev, den_ngay: e.target.value }))}
-                className="bg-slate-800 border border-slate-700 rounded-md text-xs px-1.5 py-0.5 font-semibold text-slate-100 w-22 text-center"
-                placeholder="dd/mm/yyyy"
-                title="Ngày kết thúc tuần (Chủ nhật)"
-              />
-
-              <div className="h-3 w-px bg-slate-800 mx-0.5" />
-
-              <Calendar className="w-3.5 h-3.5 text-slate-400" />
-              <input
-                type="date"
-                value={toInputDate(metadata.ngay_lap)}
-                onChange={(e) => setMetadata(prev => ({ ...prev, ngay_lap: e.target.value }))}
-                className="bg-slate-800 border border-slate-700 rounded-md text-xs px-1.5 py-0.5 font-semibold text-slate-100 cursor-pointer"
-              />
-
-              <div className="h-3 w-px bg-slate-800 mx-0.5" />
-
-              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-tight">Lập bởi:</span>
-              <input
-                type="text"
-                value={metadata.nguoi_lap || ''}
-                onChange={(e) => setMetadata(prev => ({ ...prev, nguoi_lap: e.target.value }))}
-                className="bg-slate-800 border border-slate-700 rounded-md text-xs px-2 py-0.5 font-semibold text-slate-100 w-28 focus:w-36 transition-all"
-                placeholder="Tên người lập..."
-              />
+            <div className="px-2 text-xs font-extrabold text-slate-900 dark:text-white whitespace-nowrap select-none">
+              Tuần {metadata.tuan} / {metadata.nam}
             </div>
-          </div>
-
-          {/* Form Switcher & Team Switcher */}
-          <div className="flex items-center gap-1.5 shrink-0">
-            {onOpenMonthlyReport && (
-              <button
-                onClick={onOpenMonthlyReport}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-extrabold border border-amber-500/70 bg-gradient-to-r from-amber-950/90 via-amber-900/70 to-amber-950/90 hover:from-amber-900 hover:to-amber-800 text-amber-200 transition-all cursor-pointer shadow-xs"
-                title="Mở chức năng Tạo Báo Cáo Tháng (Mẫu Văn Phòng 1365/VP - Độc lập 100%)"
-              >
-                <Calendar className="w-3.5 h-3.5 text-amber-400" />
-                <span>📅 Báo Cáo Tháng</span>
-              </button>
-            )}
-
-            {onOpenReportChoice && (
-              <button
-                onClick={onOpenReportChoice}
-                className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold border transition-all cursor-pointer shadow-xs ${
-                  reportType === 'CONSOLIDATED_OFFICE'
-                    ? 'bg-emerald-950/90 text-emerald-200 border-emerald-600/80 hover:bg-emerald-900'
-                    : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
-                }`}
-                title="Đổi loại Form Báo cáo (Đơn cá nhân / Tổng hợp NĐ30)"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
-                <span>{reportType === 'CONSOLIDATED_OFFICE' ? 'Form NĐ30 (Đa Tổ)' : 'Form Đơn Core'}</span>
-                <ChevronDown className="w-3 h-3 text-slate-400" />
-              </button>
-            )}
-
-            {reportType === 'CONSOLIDATED_OFFICE' && onSelectTeamCode && (
-              <div className="flex items-center gap-0.5 bg-slate-950 p-0.5 border border-slate-800 rounded-lg">
-                <button
-                  onClick={() => onSelectTeamCode('VAN_THU')}
-                  className={`px-2 py-0.5 rounded text-[11px] font-bold transition-all cursor-pointer ${
-                    activeTeamCode === 'VAN_THU' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  Tổ Văn thư
-                </button>
-                <button
-                  onClick={() => onSelectTeamCode('CDS')}
-                  className={`px-2 py-0.5 rounded text-[11px] font-bold transition-all cursor-pointer ${
-                    activeTeamCode === 'CDS' ? 'bg-blue-600 text-white shadow-xs' : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  Tổ CĐS
-                </button>
-                <button
-                  onClick={() => onSelectTeamCode('OFFICE_MASTER')}
-                  className={`px-2 py-0.5 rounded text-[11px] font-bold transition-all cursor-pointer ${
-                    activeTeamCode === 'OFFICE_MASTER' ? 'bg-amber-600 text-white shadow-xs' : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  Master
-                </button>
-              </div>
-            )}
-
-            {reportType === 'CONSOLIDATED_OFFICE' && onOpenDocInspectionModal && (
-              <button
-                onClick={onOpenDocInspectionModal}
-                className="flex items-center gap-1 px-2.5 py-1 bg-amber-950/80 hover:bg-amber-900 border border-amber-700/80 text-amber-200 rounded-lg text-xs font-bold transition-all cursor-pointer shrink-0"
-                title="Cấu hình Mục III & Chữ ký"
-              >
-                <Sliders className="w-3.5 h-3.5 text-amber-400" />
-                <span>Mục III &amp; Chữ ký</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* ROW 2: ACTION BUTTONS & UTILITIES (PRIMARY ACTIONS) */}
-        <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800/50">
-          
-          {/* Left Action Group */}
-          <div className="flex items-center gap-2 shrink-0">
-            {/* SAVE BUTTON */}
             <button
-              onClick={onSave}
-              disabled={isLoading || isReadOnly}
-              className="flex items-center gap-1.5 px-4 py-1.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white rounded-xl text-xs font-black shadow-md shadow-emerald-950/60 transition-all cursor-pointer active:scale-95 disabled:opacity-40"
+              type="button"
+              onClick={handleNextWeek}
+              title="Tuần tiếp theo"
+              className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 cursor-pointer transition-colors"
             >
-              <Save className="w-3.5 h-3.5 text-emerald-100" />
-              <span>Lưu Báo Cáo</span>
+              <ChevronRight className="w-3.5 h-3.5" />
             </button>
+          </div>
 
-            {/* KHO PHÂN CẤP */}
-            {onOpenStandaloneTaskKanban && (
-              <button
-                onClick={onOpenStandaloneTaskKanban}
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-purple-600 via-indigo-600 to-blue-600 hover:from-purple-500 hover:to-blue-500 text-white rounded-xl text-xs font-extrabold shadow-md shadow-purple-950/60 transition-all cursor-pointer active:scale-95"
-                title="Kho Nhiệm Vụ Chung & Điều Hành Phân Cấp"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-yellow-300 animate-pulse" />
-                <span>Kho Nhiệm Vụ Phân Cấp</span>
-              </button>
-            )}
-
-            {/* KANBAN & KẾ THỪA */}
-            {onOpenKanbanPlanner && (
-              <button
-                onClick={onOpenKanbanPlanner}
-                disabled={isReadOnly}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 bg-purple-950/80 hover:bg-purple-900 border border-purple-800 text-purple-200 rounded-xl text-xs font-bold transition-all cursor-pointer active:scale-95 disabled:opacity-40"
-                title="Giao diện Kanban tuần"
-              >
-                <Layout className="w-3.5 h-3.5 text-purple-300" />
-                <span>Kanban Tuần</span>
-              </button>
-            )}
-
+          {/* Form Mode Pill */}
+          {onOpenReportChoice && (
             <button
-              onClick={onOpenCarryOver}
-              disabled={isReadOnly}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 bg-amber-950/80 hover:bg-amber-900 border border-amber-800 text-amber-200 rounded-xl text-xs font-bold transition-all cursor-pointer active:scale-95 disabled:opacity-40"
-              title="Kế thừa & Khởi tạo Nhiệm vụ Thường xuyên & Dở dang sang Tuần tiếp theo"
+              type="button"
+              onClick={onOpenReportChoice}
+              className={`px-2.5 py-1.5 rounded-xl text-xs font-bold border inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                reportType === 'CONSOLIDATED_OFFICE'
+                  ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                  : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
+              }`}
+              title="Đổi mẫu báo cáo (Cá nhân / Tổng hợp NĐ30)"
             >
-              <Sparkles className="w-3.5 h-3.5 text-amber-300 animate-pulse" />
-              <span>Kế thừa Tuần mới</span>
+              <ClipboardList className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">
+                {reportType === 'CONSOLIDATED_OFFICE' ? 'Tổng hợp NĐ30' : 'Báo cáo Đơn'}
+              </span>
             </button>
+          )}
 
-            {/* TRÌNH DUYỆT BÁO CÁO */}
-            {onOpenApprovalChain && (
-              <button
-                onClick={onOpenApprovalChain}
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white rounded-xl text-xs font-black shadow-md transition-all cursor-pointer active:scale-95"
-                title="Trình nộp báo cáo cho Lãnh đạo / Người duyệt"
-              >
-                <ArrowRight className="w-3.5 h-3.5 text-blue-200" />
-                <span>Trình Duyệt</span>
-              </button>
-            )}
-
-            {/* KÝ SỐ & PHÊ DUYỆT */}
-            {onOpenDigitalSignature && (
-              <button
-                onClick={onOpenDigitalSignature}
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-emerald-600 via-teal-600 to-cyan-600 hover:from-emerald-500 hover:to-cyan-500 text-white rounded-xl text-xs font-black shadow-md shadow-emerald-950/50 transition-all cursor-pointer active:scale-95 border border-emerald-400/30"
-                title="Ký số xác thực bằng Mã PIN 6 số & đóng dấu điện tử"
-              >
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-200" />
-                <span>Ký Số &amp; Phê Duyệt</span>
-              </button>
-            )}
-          </div>
-
-          {/* Right Action Dropdowns */}
-          <div className="flex items-center gap-2 shrink-0">
-            
-            {/* ZALO & SHARE */}
-            {canShare && (
-              <button
-                onClick={onOpenShare}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 bg-indigo-600/80 hover:bg-indigo-600 text-white rounded-xl text-xs font-bold transition-all cursor-pointer active:scale-95"
-                title="Chia sẻ báo cáo"
-              >
-                <Share2 className="w-3.5 h-3.5 text-indigo-200" />
-                <span className="hidden xl:inline">Chia sẻ</span>
-              </button>
-            )}
-
-            {onOpenSendZalo && (
-              <button
-                onClick={onOpenSendZalo}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 bg-[#0068ff] hover:bg-[#0052cc] text-white rounded-xl text-xs font-bold transition-all cursor-pointer active:scale-95"
-                title="Gửi báo cáo qua Zalo"
-              >
-                <MessageCircle className="w-3.5 h-3.5 text-blue-100" />
-                <span className="hidden xl:inline">Zalo</span>
-              </button>
-            )}
-
-            {/* DROPDOWN TẠO & XUẤT BÁO CÁO */}
-            <div className="relative" ref={exportMenuRef}>
-              <button
-                onClick={() => setIsExportMenuOpen(!isExportMenuOpen)}
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-slate-800 to-slate-700 hover:from-slate-700 hover:to-slate-600 text-amber-300 border border-slate-700 rounded-xl text-xs font-extrabold shadow-xs transition-all cursor-pointer active:scale-95"
-              >
-                <FileText className="w-3.5 h-3.5 text-amber-400" />
-                <span>Tạo &amp; Xuất Báo Cáo</span>
-                <ChevronDown className={`w-3.5 h-3.5 transition-transform ${isExportMenuOpen ? 'rotate-180' : ''}`} />
-              </button>
-
-              {isExportMenuOpen && (
-                <div className="absolute right-0 mt-2 w-56 bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl py-2 z-50 text-slate-200 text-xs animate-in fade-in duration-150">
-                  <div className="px-3 py-1 text-[10px] font-bold text-slate-400 uppercase tracking-wider border-b border-slate-800 mb-1">
-                    Định Dạng Báo Cáo &amp; Xuất File
-                  </div>
-
-                  {onOpenMonthlyReport && (
-                    <button
-                      onClick={() => { setIsExportMenuOpen(false); onOpenMonthlyReport(); }}
-                      className="w-full px-3 py-2 text-left hover:bg-amber-950/60 flex items-center gap-2 font-extrabold text-amber-300 border-b border-slate-800/80 cursor-pointer"
-                    >
-                      <Calendar className="w-4 h-4 text-amber-400" />
-                      <span>📅 Tạo &amp; Xuất Báo Cáo Tháng</span>
-                    </button>
-                  )}
-
-                  <button
-                    onClick={() => { setIsExportMenuOpen(false); onOpenPreview(); }}
-                    className="w-full px-3 py-2 text-left hover:bg-slate-800 flex items-center gap-2 font-medium text-slate-100 cursor-pointer"
-                  >
-                    <FileText className="w-4 h-4 text-amber-400" />
-                    <span>Xem Trước Báo Cáo (NĐ 30)</span>
-                  </button>
-
-                  <button
-                    onClick={() => { setIsExportMenuOpen(false); onGenerateWord(); }}
-                    className="w-full px-3 py-2 text-left hover:bg-slate-800 flex items-center gap-2 font-medium text-blue-300 cursor-pointer"
-                  >
-                    <FileSpreadsheet className="w-4 h-4 text-blue-400" />
-                    <span>Tải File Word (.docx)</span>
-                  </button>
-
-                  <button
-                    onClick={() => { setIsExportMenuOpen(false); onExportExcel(); }}
-                    className="w-full px-3 py-2 text-left hover:bg-slate-800 flex items-center gap-2 font-medium text-emerald-300 cursor-pointer"
-                  >
-                    <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
-                    <span>Xuất File Excel (.xlsx)</span>
-                  </button>
-
-                  <button
-                    onClick={() => { setIsExportMenuOpen(false); onOpenPreview(); }}
-                    className="w-full px-3 py-2 text-left hover:bg-slate-800 flex items-center gap-2 font-medium text-rose-300 cursor-pointer"
-                  >
-                    <FileDown className="w-4 h-4 text-rose-400" />
-                    <span>Xuất File PDF</span>
-                  </button>
-
-                  <button
-                    onClick={() => { setIsExportMenuOpen(false); onOpenPreview(); }}
-                    className="w-full px-3 py-2 text-left hover:bg-slate-800 flex items-center gap-2 font-medium text-slate-300 cursor-pointer"
-                  >
-                    <Printer className="w-4 h-4 text-slate-400" />
-                    <span>In Báo Cáo Trực Tiếp</span>
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {/* DROPDOWN TIỆN ÍCH DỮ LIỆU */}
-            <div className="relative" ref={dataMenuRef}>
-              <button
-                onClick={() => setIsDataMenuOpen(!isDataMenuOpen)}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 rounded-xl text-xs font-bold transition-all cursor-pointer active:scale-95"
-                title="Tiện ích & Quản lý dữ liệu"
-              >
-                <Sliders className="w-3.5 h-3.5 text-slate-400" />
-                <span>Tiện Ích ▾</span>
-              </button>
-
-              {isDataMenuOpen && (
-                <div className="absolute right-0 mt-2 w-48 bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl py-2 z-50 text-slate-200 text-xs animate-in fade-in duration-150">
-                  {isUserVanThu(currentUser) && (
-                    <button
-                      onClick={() => { setIsDataMenuOpen(false); fileInputRef.current?.click(); }}
-                      disabled={isReadOnly}
-                      className="w-full px-3 py-2 text-left hover:bg-slate-800 flex items-center gap-2 font-medium text-blue-300 disabled:opacity-40 cursor-pointer"
-                    >
-                      <Upload className="w-4 h-4 text-blue-400" />
-                      <span>Import Excel (.xlsx)</span>
-                    </button>
-                  )}
-
-                  <button
-                    onClick={() => { setIsDataMenuOpen(false); onSync(); }}
-                    disabled={isLoading}
-                    className="w-full px-3 py-2 text-left hover:bg-slate-800 flex items-center gap-2 font-medium text-emerald-300 cursor-pointer"
-                  >
-                    <RefreshCw className={`w-4 h-4 text-emerald-400 ${isLoading ? 'animate-spin' : ''}`} />
-                    <span>Đồng Bộ CSDL</span>
-                  </button>
-
-                  <button
-                    onClick={() => { setIsDataMenuOpen(false); onRestore(); }}
-                    className="w-full px-3 py-2 text-left hover:bg-slate-800 flex items-center gap-2 font-medium text-amber-300 cursor-pointer"
-                  >
-                    <RotateCcw className="w-4 h-4 text-amber-400" />
-                    <span>Khôi Phục Ban Đầu</span>
-                  </button>
-
-                  {onClearAll && (
-                    <button
-                      onClick={() => { setIsDataMenuOpen(false); onClearAll(); }}
-                      disabled={isReadOnly}
-                      className="w-full px-3 py-2 text-left hover:bg-slate-800 flex items-center gap-2 font-medium text-rose-400 border-t border-slate-800 mt-1 pt-2 disabled:opacity-40 cursor-pointer"
-                    >
-                      <Trash2 className="w-4 h-4 text-rose-400" />
-                      <span>Xóa Tất Cả Nhiệm Vụ</span>
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-
-          </div>
-        </div>
-
-      </div>
-
-      {/* ================= MOBILE RESPONSIVE NAVBAR (SM SCREENS < 768px) ================= */}
-      <div className="md:hidden px-3 py-2 flex flex-col gap-2">
-        {/* ROW 1 MOBILE: Quick Controls */}
-        <div className="flex items-center justify-between gap-2">
-          {/* User Badge */}
-          <button
-            onClick={onOpenLogin}
-            className="flex items-center gap-1.5 px-2.5 py-1 bg-slate-800 text-cyan-300 border border-slate-700 rounded-lg text-xs font-bold truncate max-w-[120px]"
-          >
-            <User className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">{currentUser ? currentUser.department_code : 'Tài khoản'}</span>
-          </button>
-
-          {/* Quick Select Week */}
-          <div className="flex items-center gap-1 bg-slate-950 border border-slate-800 px-2 py-1 rounded-lg text-xs">
-            <span className="text-[10px] text-slate-400 font-bold">Tuần</span>
+          {/* Team Selector when Consolidated */}
+          {reportType === 'CONSOLIDATED_OFFICE' && onSelectTeamCode && (
             <select
-              value={metadata.tuan}
-              onChange={(e) => setMetadata(prev => ({ ...prev, tuan: Number(e.target.value), tuan_tiep: Number(e.target.value) + 1 }))}
-              className="bg-slate-800 text-slate-100 font-bold rounded px-1 text-xs border border-slate-700"
+              value={activeTeamCode}
+              onChange={(e) => onSelectTeamCode(e.target.value as any)}
+              className="px-2.5 py-1.5 rounded-xl text-xs font-bold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 outline-none cursor-pointer"
             >
-              {Array.from({ length: 52 }, (_, i) => i + 1).map((w) => (
-                <option key={w} value={w}>T{w}</option>
-              ))}
+              <option value="OFFICE_MASTER">Master 2 Tổ</option>
+              <option value="VAN_THU">Tổ Văn thư</option>
+              <option value="CDS">Tổ CĐS</option>
             </select>
-          </div>
+          )}
 
-          {/* Save Button */}
-          <button
-            onClick={onSave}
-            disabled={isLoading || isReadOnly}
-            className="flex items-center gap-1 px-3 py-1 bg-emerald-600 text-white rounded-lg text-xs font-bold shadow-xs active:scale-95 disabled:opacity-40"
-          >
-            <Save className="w-3.5 h-3.5" />
-            <span>Lưu</span>
-          </button>
+          {/* Metadata Popover Trigger */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setOpenMenu(openMenu === 'meta' ? null : 'meta')}
+              className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                openMenu === 'meta'
+                  ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300'
+                  : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Thông tin chung</span>
+              <ChevronDown className="w-3 h-3 opacity-70" />
+            </button>
 
-          {/* Mobile Menu Toggle */}
-          <button
-            onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
-            className="p-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg border border-slate-700"
-          >
-            {isMobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
-          </button>
-        </div>
-
-        {/* COLLAPSIBLE STREAMLINED MOBILE MENU DRAWER */}
-        {isMobileMenuOpen && (
-          <div className="bg-slate-950/95 backdrop-blur-xl border border-slate-800/90 rounded-2xl p-2.5 sm:p-3 space-y-2.5 shadow-2xl animate-in slide-in-from-top-2 duration-200">
-            {/* 1. Quick Team Switcher (when NĐ30) */}
-            {reportType === 'CONSOLIDATED_OFFICE' && onSelectTeamCode && (
-              <div className="flex items-center gap-1 bg-slate-900/90 p-1 border border-slate-800 rounded-xl">
-                <span className="text-[10px] font-bold text-slate-400 px-1.5 uppercase tracking-wider">Tổ:</span>
-                <button
-                  type="button"
-                  onClick={() => onSelectTeamCode('VAN_THU')}
-                  className={`flex-1 py-1 rounded-lg text-xs font-bold transition-all text-center ${
-                    activeTeamCode === 'VAN_THU' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  Văn thư
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSelectTeamCode('CDS')}
-                  className={`flex-1 py-1 rounded-lg text-xs font-bold transition-all text-center ${
-                    activeTeamCode === 'CDS' ? 'bg-blue-600 text-white shadow-xs' : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  CĐS
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSelectTeamCode('OFFICE_MASTER')}
-                  className={`flex-1 py-1 rounded-lg text-xs font-bold transition-all text-center ${
-                    activeTeamCode === 'OFFICE_MASTER' ? 'bg-amber-600 text-white shadow-xs' : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  Master
-                </button>
-              </div>
-            )}
-
-            {/* 2. Sleek Segmented Control Tabs */}
-            <div className="grid grid-cols-3 bg-slate-900/90 p-1 rounded-xl border border-slate-800 text-xs gap-1">
-              <button
-                type="button"
-                onClick={() => setMobileMenuTab('actions')}
-                className={`py-1.5 px-2 rounded-lg font-bold flex items-center justify-center gap-1.5 transition-all ${
-                  mobileMenuTab === 'actions'
-                    ? 'bg-blue-600 text-white shadow-xs'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <Zap className="w-3.5 h-3.5" />
-                <span>Tác Vụ</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setMobileMenuTab('export')}
-                className={`py-1.5 px-2 rounded-lg font-bold flex items-center justify-center gap-1.5 transition-all ${
-                  mobileMenuTab === 'export'
-                    ? 'bg-emerald-600 text-white shadow-xs'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Xuất & Xem</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setMobileMenuTab('settings')}
-                className={`py-1.5 px-2 rounded-lg font-bold flex items-center justify-center gap-1.5 transition-all ${
-                  mobileMenuTab === 'settings'
-                    ? 'bg-slate-700 text-white shadow-xs'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <Settings className="w-3.5 h-3.5" />
-                <span>Thiết Lập</span>
-              </button>
-            </div>
-
-            {/* 3. Tab Contents */}
-            {/* TAB 1: TÁC VỤ */}
-            {mobileMenuTab === 'actions' && (
-              <div className="space-y-2 animate-in fade-in-50 duration-150">
-                {onOpenStandaloneTaskKanban && (
-                  <button
-                    onClick={() => { setIsMobileMenuOpen(false); onOpenStandaloneTaskKanban(); }}
-                    className="w-full py-2 px-3 bg-gradient-to-r from-purple-600 via-indigo-600 to-blue-600 hover:from-purple-500 hover:to-blue-500 text-white rounded-xl font-bold text-xs flex items-center justify-between shadow-md active:scale-98 transition-all"
-                  >
-                    <div className="flex items-center gap-2">
-                      <Sparkles className="w-4 h-4 text-yellow-300 animate-pulse" />
-                      <span>Kho Nhiệm Vụ Phân Cấp</span>
-                    </div>
-                    <span className="text-[10px] bg-white/20 px-2 py-0.5 rounded-full font-medium">Khám phá</span>
-                  </button>
-                )}
-
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  {onOpenApprovalChain && (
-                    <button
-                      onClick={() => { setIsMobileMenuOpen(false); onOpenApprovalChain(); }}
-                      className="py-2.5 px-2 bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/40 rounded-xl font-bold flex items-center justify-center gap-1.5 active:scale-95 transition-all"
-                    >
-                      <ArrowRight className="w-4 h-4 text-blue-400" />
-                      <span>Trình Duyệt</span>
-                    </button>
-                  )}
-
-                  {onOpenDigitalSignature && (
-                    <button
-                      onClick={() => { setIsMobileMenuOpen(false); onOpenDigitalSignature(); }}
-                      className="py-2.5 px-2 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 rounded-xl font-bold flex items-center justify-center gap-1.5 active:scale-95 transition-all"
-                    >
-                      <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                      <span>Ký Số & Duyệt</span>
-                    </button>
-                  )}
-
-                  {onOpenKanbanPlanner && (
-                    <button
-                      onClick={() => { setIsMobileMenuOpen(false); onOpenKanbanPlanner(); }}
-                      className="py-2.5 px-2 bg-purple-600/20 hover:bg-purple-600/30 text-purple-300 border border-purple-500/40 rounded-xl font-bold flex items-center justify-center gap-1.5 active:scale-95 transition-all"
-                    >
-                      <Layout className="w-4 h-4 text-purple-400" />
-                      <span>Kanban Tuần</span>
-                    </button>
-                  )}
-
-                  <button
-                    onClick={() => { setIsMobileMenuOpen(false); onOpenCarryOver(); }}
-                    className="py-2.5 px-2 bg-amber-600/20 hover:bg-amber-600/30 text-amber-300 border border-amber-500/40 rounded-xl font-bold flex items-center justify-center gap-1.5 active:scale-95 transition-all"
-                  >
-                    <RotateCcw className="w-4 h-4 text-amber-400" />
-                    <span>Kế Thừa Tuần</span>
-                  </button>
+            {openMenu === 'meta' && (
+              <div className="absolute left-0 mt-2 w-80 sm:w-96 p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl z-40 space-y-3 text-xs animate-fadeIn">
+                <div className="font-bold text-slate-900 dark:text-white border-b border-slate-100 dark:border-slate-800 pb-2 flex items-center justify-between">
+                  <span>Thông tin kỳ báo cáo</span>
+                  <span className="text-[11px] font-normal text-slate-400">Tuần {metadata.tuan}/{metadata.nam}</span>
                 </div>
-              </div>
-            )}
-
-            {/* TAB 2: XUẤT & XEM */}
-            {mobileMenuTab === 'export' && (
-              <div className="space-y-2 animate-in fade-in-50 duration-150">
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  <button
-                    onClick={() => { setIsMobileMenuOpen(false); onOpenPreview(); }}
-                    className="py-2.5 px-2 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 rounded-xl font-bold flex items-center justify-center gap-1.5 active:scale-95 transition-all"
-                  >
-                    <FileText className="w-4 h-4 text-amber-400" />
-                    <span>Xem Báo Cáo</span>
-                  </button>
-
-                  <button
-                    onClick={() => { setIsMobileMenuOpen(false); onGenerateWord(); }}
-                    className="py-2.5 px-2 bg-blue-500/15 hover:bg-blue-500/25 text-blue-300 border border-blue-500/30 rounded-xl font-bold flex items-center justify-center gap-1.5 active:scale-95 transition-all"
-                  >
-                    <FileSpreadsheet className="w-4 h-4 text-blue-400" />
-                    <span>Xuất Word (.docx)</span>
-                  </button>
-
-                  <button
-                    onClick={() => { setIsMobileMenuOpen(false); onExportExcel(); }}
-                    className="py-2.5 px-2 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 rounded-xl font-bold flex items-center justify-center gap-1.5 active:scale-95 transition-all"
-                  >
-                    <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
-                    <span>Xuất Excel (.xlsx)</span>
-                  </button>
-
-                  <button
-                    onClick={() => { setIsMobileMenuOpen(false); onSync(); }}
-                    className="py-2.5 px-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl font-bold flex items-center justify-center gap-1.5 active:scale-95 transition-all"
-                  >
-                    <RefreshCw className="w-4 h-4 text-cyan-400" />
-                    <span>Đồng Bộ CSDL</span>
-                  </button>
-                </div>
-
-                <div className="flex items-center justify-between pt-2 border-t border-slate-800/80 text-xs">
-                  <button
-                    onClick={() => { setIsMobileMenuOpen(false); onOpenHistory(); }}
-                    className="flex items-center gap-1.5 py-1 px-2.5 rounded-lg text-slate-300 hover:bg-slate-800 transition-colors"
-                  >
-                    <History className="w-3.5 h-3.5 text-blue-400" />
-                    <span>Lịch sử phiên bản</span>
-                  </button>
-
-                  {canShare && (
-                    <button
-                      onClick={() => { setIsMobileMenuOpen(false); onOpenShare(); }}
-                      className="flex items-center gap-1.5 py-1 px-2.5 rounded-lg text-slate-300 hover:bg-slate-800 transition-colors"
-                    >
-                      <Share2 className="w-3.5 h-3.5 text-indigo-400" />
-                      <span>Chia sẻ liên kết</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* TAB 3: THIẾT LẬP */}
-            {mobileMenuTab === 'settings' && (
-              <div className="space-y-2.5 text-xs animate-in fade-in-50 duration-150">
-                {/* Form Switcher */}
-                {onOpenReportChoice && (
-                  <div className="flex items-center justify-between bg-slate-900/90 p-2 rounded-xl border border-slate-800">
-                    <div>
-                      <span className="text-[11px] font-medium text-slate-300 block">Biểu mẫu báo cáo</span>
-                      <span className="text-[10px] text-slate-500">
-                        {reportType === 'CONSOLIDATED_OFFICE' ? 'Báo cáo hợp nhất NĐ30' : 'Báo cáo đơn vị/cá nhân'}
-                      </span>
-                    </div>
-                    <button
-                      onClick={() => { setIsMobileMenuOpen(false); onOpenReportChoice(); }}
-                      className="px-2.5 py-1 bg-emerald-950 text-emerald-300 border border-emerald-700 rounded-lg text-xs font-bold flex items-center gap-1 active:scale-95"
-                    >
-                      <Sparkles className="w-3 h-3 text-emerald-400" />
-                      <span>Đổi mẫu</span>
-                    </button>
-                  </div>
-                )}
-
-                {/* Mục III Thể thức & Chữ ký */}
-                {reportType === 'CONSOLIDATED_OFFICE' && onOpenDocInspectionModal && (
-                  <button
-                    onClick={() => { setIsMobileMenuOpen(false); onOpenDocInspectionModal(); }}
-                    className="w-full py-2 px-2.5 bg-amber-950/60 hover:bg-amber-900/60 border border-amber-700/60 text-amber-300 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition-all"
-                  >
-                    <Sliders className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Mục III Thể Thức & Chữ Ký NĐ30</span>
-                  </button>
-                )}
-
-                {/* Khoảng thời gian tuần */}
-                <div className="grid grid-cols-2 gap-2 bg-slate-900/60 p-2 rounded-xl border border-slate-800/80">
+                <div className="grid grid-cols-2 gap-2.5">
                   <div>
-                    <label className="text-[10px] font-semibold text-slate-400 block mb-0.5">Từ ngày</label>
+                    <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">Tuần</label>
                     <input
-                      type="text"
-                      value={metadata.tu_ngay !== undefined ? metadata.tu_ngay : getWeekDates(metadata.tuan, metadata.nam).tu_ngay}
-                      onChange={(e) => setMetadata(prev => ({ ...prev, tu_ngay: e.target.value }))}
-                      placeholder="dd/mm/yyyy"
-                      className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2 py-1 text-slate-100 text-xs text-center focus:ring-1 focus:ring-cyan-500"
+                      type="number"
+                      min={1}
+                      max={53}
+                      value={metadata.tuan}
+                      onChange={(e) => {
+                        const w = Math.max(1, Math.min(53, parseInt(e.target.value, 10) || 1));
+                        updateWeekAndYear(w, Number(metadata.nam || currentYear));
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
                     />
                   </div>
                   <div>
-                    <label className="text-[10px] font-semibold text-slate-400 block mb-0.5">Đến ngày</label>
+                    <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">Năm</label>
+                    <select
+                      value={metadata.nam}
+                      onChange={(e) => updateWeekAndYear(Number(metadata.tuan || 1), parseInt(e.target.value, 10))}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                    >
+                      {yearOptions.map((y) => (
+                        <option key={y} value={y}>{y}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">Từ ngày</label>
                     <input
                       type="text"
-                      value={metadata.den_ngay !== undefined ? metadata.den_ngay : getWeekDates(metadata.tuan, metadata.nam).den_ngay}
-                      onChange={(e) => setMetadata(prev => ({ ...prev, den_ngay: e.target.value }))}
-                      placeholder="dd/mm/yyyy"
-                      className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2 py-1 text-slate-100 text-xs text-center focus:ring-1 focus:ring-cyan-500"
+                      value={metadata.tu_ngay || ''}
+                      onChange={(e) => setMetadata((p) => ({ ...p, tu_ngay: e.target.value }))}
+                      placeholder="dd/MM/yyyy"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
                     />
                   </div>
-                </div>
-
-                {/* Ngày lập & Người lập */}
-                <div className="grid grid-cols-2 gap-2 bg-slate-900/60 p-2 rounded-xl border border-slate-800/80">
                   <div>
-                    <label className="text-[10px] font-semibold text-slate-400 block mb-0.5">Ngày lập</label>
+                    <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">Đến ngày</label>
+                    <input
+                      type="text"
+                      value={metadata.den_ngay || ''}
+                      onChange={(e) => setMetadata((p) => ({ ...p, den_ngay: e.target.value }))}
+                      placeholder="dd/MM/yyyy"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">Ngày lập</label>
                     <input
                       type="date"
                       value={toInputDate(metadata.ngay_lap)}
-                      onChange={(e) => setMetadata(prev => ({ ...prev, ngay_lap: e.target.value }))}
-                      className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2 py-1 text-slate-100 text-xs focus:ring-1 focus:ring-cyan-500"
+                      onChange={(e) => setMetadata((p) => ({ ...p, ngay_lap: e.target.value }))}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
                     />
                   </div>
                   <div>
-                    <label className="text-[10px] font-semibold text-slate-400 block mb-0.5">Người lập</label>
+                    <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">Người lập</label>
                     <input
                       type="text"
                       value={metadata.nguoi_lap || ''}
-                      onChange={(e) => setMetadata(prev => ({ ...prev, nguoi_lap: e.target.value }))}
-                      placeholder="Nhập họ tên..."
-                      className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2 py-1 text-slate-100 text-xs focus:ring-1 focus:ring-cyan-500"
+                      onChange={(e) => setMetadata((p) => ({ ...p, nguoi_lap: e.target.value }))}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
                     />
                   </div>
                 </div>
-
-                {/* Xóa tất cả */}
-                {onClearAll && (
-                  <div className="pt-1 flex justify-end">
-                    <button
-                      onClick={() => { setIsMobileMenuOpen(false); onClearAll(); }}
-                      className="flex items-center gap-1 px-2.5 py-1 text-rose-400 hover:text-rose-300 hover:bg-rose-950/30 border border-rose-900/50 rounded-lg text-[11px] font-medium transition-colors"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                      <span>Xóa trắng dữ liệu tuần</span>
-                    </button>
-                  </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">Kính gửi</label>
+                  <input
+                    type="text"
+                    value={metadata.kinh_gui || ''}
+                    onChange={(e) => setMetadata((p) => ({ ...p, kinh_gui: e.target.value }))}
+                    placeholder="Lãnh đạo Văn Phòng."
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                  />
+                </div>
+                {reportType === 'CONSOLIDATED_OFFICE' && onOpenDocInspectionModal && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onOpenDocInspectionModal();
+                    }}
+                    className="w-full py-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-bold hover:bg-indigo-100 dark:hover:bg-indigo-900/60 cursor-pointer"
+                  >
+                    Mở Mục III — Kiểm tra Thể thức Văn bản
+                  </button>
                 )}
               </div>
             )}
           </div>
-        )}
+
+          {/* Status & Autosave indicator */}
+          <div className="hidden xl:flex items-center gap-2 pl-1 text-[11px]">
+            {statusBadge()}
+            {isAutoSaving ? (
+              <span className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 font-medium">
+                <RefreshCw className="w-3 h-3 animate-spin" /> Đang tự lưu...
+              </span>
+            ) : isDirty ? (
+              <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 font-medium">
+                <Clock className="w-3 h-3" /> Chưa lưu
+              </span>
+            ) : syncedAt ? (
+              <span className="inline-flex items-center gap-1 text-slate-400 dark:text-slate-500">
+                <CheckCircle2 className="w-3 h-3 text-emerald-500" /> Đã lưu {syncedAt}
+              </span>
+            ) : null}
+          </div>
+        </div>
+
+        {/* RIGHT: Undo/Redo + 1 Primary Save CTA + Workflow Menu + Export Menu + Overflow */}
+        <div className="flex items-center gap-1.5 sm:gap-2">
+          {/* Undo / Redo */}
+          {!isReadOnly && (onUndo || onRedo) && (
+            <div className="hidden sm:inline-flex items-center rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-0.5">
+              <button
+                type="button"
+                disabled={!canUndo}
+                onClick={onUndo}
+                title="Hoàn tác (Ctrl+Z)"
+                className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 disabled:opacity-35 cursor-pointer"
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={!canRedo}
+                onClick={onRedo}
+                title="Làm lại (Ctrl+Y)"
+                className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 disabled:opacity-35 cursor-pointer"
+              >
+                <Redo2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* PRIMARY CTA: Lưu Báo Cáo */}
+          {!isReadOnly && (
+            <button
+              type="button"
+              onClick={onSave}
+              disabled={isLoading}
+              className="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition-all cursor-pointer disabled:opacity-50"
+              title="Lưu báo cáo lên máy chủ (Ctrl+S)"
+            >
+              {isLoading ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+              <span>Lưu</span>
+            </button>
+          )}
+
+          {/* WORKFLOW MENU: Trình duyệt / Ký số / Kế thừa / Chia sẻ */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setOpenMenu(openMenu === 'workflow' ? null : 'workflow')}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <FileSignature className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span className="hidden sm:inline">Quy trình</span>
+              <ChevronDown className="w-3 h-3 opacity-70" />
+            </button>
+
+            {openMenu === 'workflow' && (
+              <div className="absolute right-0 mt-2 w-56 p-1.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl z-40 space-y-0.5 text-xs animate-fadeIn">
+                {onOpenApprovalChain && (
+                  <button
+                    type="button"
+                    onClick={() => { setOpenMenu(null); onOpenApprovalChain(); }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold cursor-pointer"
+                  >
+                    <Send className="w-4 h-4 text-indigo-500" />
+                    <span>Trình duyệt Lãnh đạo</span>
+                  </button>
+                )}
+                {onOpenDigitalSignature && (
+                  <button
+                    type="button"
+                    onClick={() => { setOpenMenu(null); onOpenDigitalSignature(); }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold cursor-pointer"
+                  >
+                    <FileSignature className="w-4 h-4 text-emerald-500" />
+                    <span>Ký số PIN / Trả lại</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => { setOpenMenu(null); onOpenCarryOver(); }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold cursor-pointer"
+                >
+                  <ArrowRight className="w-4 h-4 text-amber-500" />
+                  <span>Kế thừa sang tuần mới</span>
+                </button>
+                {onOpenShare && (
+                  <button
+                    type="button"
+                    onClick={() => { setOpenMenu(null); onOpenShare(); }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold cursor-pointer"
+                  >
+                    <Share2 className="w-4 h-4 text-sky-500" />
+                    <span>Chia sẻ báo cáo</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => { setOpenMenu(null); onOpenHistory(); }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold cursor-pointer"
+                >
+                  <History className="w-4 h-4 text-slate-400" />
+                  <span>Lịch sử các tuần trước</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* EXPORT MENU: Preview / Word / PDF / Excel / Zalo */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setOpenMenu(openMenu === 'export' ? null : 'export')}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <Download className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+              <span className="hidden sm:inline">Xuất bản</span>
+              <ChevronDown className="w-3 h-3 opacity-70" />
+            </button>
+
+            {openMenu === 'export' && (
+              <div className="absolute right-0 mt-2 w-56 p-1.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl z-40 space-y-0.5 text-xs animate-fadeIn">
+                <button
+                  type="button"
+                  onClick={() => { setOpenMenu(null); onOpenPreview(); }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold cursor-pointer"
+                >
+                  <Printer className="w-4 h-4 text-indigo-500" />
+                  <span>Xem trước A4 &amp; In / PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setOpenMenu(null); onGenerateWord(); }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold cursor-pointer"
+                >
+                  <FileText className="w-4 h-4 text-blue-600" />
+                  <span>Tải file Word (.docx)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setOpenMenu(null); onExportExcel(); }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
+                  <span>Xuất bảng Excel (.xlsx)</span>
+                </button>
+                {onOpenSendZalo && (
+                  <button
+                    type="button"
+                    onClick={() => { setOpenMenu(null); onOpenSendZalo(); }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold cursor-pointer"
+                  >
+                    <MessageCircle className="w-4 h-4 text-sky-500" />
+                    <span>Gửi tóm tắt Zalo / Webhook</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* OVERFLOW MORE MENU */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setOpenMenu(openMenu === 'more' ? null : 'more')}
+              aria-label="Thao tác khác"
+              className="p-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
+            >
+              <MoreHorizontal className="w-4 h-4" />
+            </button>
+
+            {openMenu === 'more' && (
+              <div className="absolute right-0 mt-2 w-56 p-1.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl z-40 space-y-0.5 text-xs animate-fadeIn">
+                <button
+                  type="button"
+                  onClick={() => { setOpenMenu(null); onSync(); }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold cursor-pointer"
+                >
+                  <RefreshCw className="w-4 h-4 text-indigo-500" />
+                  <span>Tải lại dữ liệu từ máy chủ</span>
+                </button>
+                {onOpenAiAssistant && !isReadOnly && (
+                  <button
+                    type="button"
+                    onClick={() => { setOpenMenu(null); onOpenAiAssistant(); }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-violet-700 dark:text-violet-300 hover:bg-violet-50 dark:hover:bg-violet-950/50 font-semibold cursor-pointer"
+                  >
+                    <Sparkles className="w-4 h-4" />
+                    <span>Trợ lý AI NĐ30</span>
+                  </button>
+                )}
+                {onOpenMonthlyReport && (
+                  <button
+                    type="button"
+                    onClick={() => { setOpenMenu(null); onOpenMonthlyReport(); }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold cursor-pointer"
+                  >
+                    <CalendarRange className="w-4 h-4 text-emerald-500" />
+                    <span>Mở Báo cáo Tháng</span>
+                  </button>
+                )}
+                {!isReadOnly && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenMenu(null);
+                        fileInputRef.current?.click();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold cursor-pointer"
+                    >
+                      <Upload className="w-4 h-4 text-sky-500" />
+                      <span>Nhập từ file Excel (.xlsx)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setOpenMenu(null); onRestore(); }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold cursor-pointer"
+                    >
+                      <RotateCcw className="w-4 h-4 text-amber-500" />
+                      <span>Khôi phục bản gần nhất</span>
+                    </button>
+                    {onClearAll && (
+                      <>
+                        <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                        <button
+                          type="button"
+                          onClick={() => { setOpenMenu(null); onClearAll(); }}
+                          className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 font-semibold cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                          <span>Làm trống bảng tuần này</span>
+                        </button>
+                      </>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".xlsx,.xls"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) {
+                onImportFile(f);
+                e.target.value = '';
+              }
+            }}
+          />
+        </div>
       </div>
     </div>
   );

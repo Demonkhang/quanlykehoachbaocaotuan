@@ -2,6 +2,23 @@ import { db } from '../db.js';
 import { createDocxReport, createConsolidatedOfficeDocx } from '../services/docxService.js';
 import { createMonthlyOfficeDocx, getDefaultMonthlyReportPayload, getSampleSeptember2026Payload } from '../services/monthlyDocxService.js';
 import { uploadBufferToCloudinary } from '../services/cloudinaryService.js';
+import { hashSecret, verifySecret, signToken, sanitizeFilenameHeader } from '../middleware/auth.js';
+import { logAudit } from '../services/auditService.js';
+
+function getIsoWeeksInYearBackend(year) {
+  const dec28 = new Date(Date.UTC(year, 11, 28));
+  const dayNum = dec28.getUTCDay() || 7;
+  dec28.setUTCDate(dec28.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(dec28.getUTCFullYear(), 0, 1));
+  return Math.ceil((((dec28.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
+}
+
+function getNextIsoWeekBackend(week, year) {
+  const w = Number(week) || 1;
+  const y = Number(year) || new Date().getFullYear();
+  const maxWeeks = getIsoWeeksInYearBackend(y);
+  return w >= maxWeeks ? { week: 1, year: y + 1 } : { week: w + 1, year: y };
+}
 
 /**
  * Chuẩn hóa chuỗi ngày lập (Date / ISO / DD/MM/YYYY / YYYY-MM-DD) sang định dạng chuẩn YYYY-MM-DD
@@ -38,29 +55,101 @@ function normalizeNgayLap(rawDate) {
 }
 
 /**
- * 1. Đăng nhập tài khoản
+ * 1. Đăng nhập tài khoản (Xác thực mật khẩu bắt buộc + Băm scrypt + Cấp JWT & HttpOnly Cookie)
  */
 export async function login(req, res) {
   try {
-    const { username, password } = req.body;
-    if (!username) {
-      return res.status(400).json({ success: false, error: 'Vui lòng nhập tên đăng nhập' });
+    const { username, password } = req.body || {};
+    const cleanUsername = String(username || '').trim();
+    const cleanPassword = String(password || '');
+
+    if (!cleanUsername || !cleanPassword) {
+      return res.status(400).json({ success: false, error: 'Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu' });
     }
 
     const account = await db.prepare(`
-      SELECT a.id, a.username, a.full_name, a.role, a.position_level, a.department_id, a.password, d.name as department_name, d.code as department_code
+      SELECT a.id, a.username, a.full_name, a.role, a.position_level, a.department_id, a.password,
+             a.signature_url, a.pin_code_hash, d.name as department_name, d.code as department_code
       FROM accounts a
       JOIN departments d ON a.department_id = d.id
       WHERE a.username = ? AND a.is_active = 1
-    `).get(username);
+    `).get(cleanUsername);
 
     if (!account) {
-      return res.status(401).json({ success: false, error: 'Tài khoản không tồn tại hoặc đã bị khóa' });
+      await logAudit({ req, actorUsername: cleanUsername, action: 'LOGIN_FAILED', entityType: 'account', details: 'Account not found or inactive' });
+      return res.status(401).json({ success: false, error: 'Tên đăng nhập hoặc mật khẩu không chính xác' });
     }
 
-    // Đơn giản hóa xác thực cho bản Demo/Poc
-    if (password && account.password && password !== account.password) {
-      return res.status(401).json({ success: false, error: 'Mật khẩu không chính xác' });
+    const check = verifySecret(cleanPassword, account.password);
+    if (!check.valid) {
+      await logAudit({ req, actorId: account.id, actorUsername: account.username, action: 'LOGIN_FAILED', entityType: 'account', entityId: account.id, details: 'Invalid password' });
+      return res.status(401).json({ success: false, error: 'Tên đăng nhập hoặc mật khẩu không chính xác' });
+    }
+
+    // Tự động nâng cấp mật khẩu plain-text cũ sang scrypt hash an toàn
+    if (check.needsUpgrade) {
+      try {
+        const hashed = hashSecret(cleanPassword);
+        await db.prepare('UPDATE accounts SET password = ? WHERE id = ?').run(hashed, account.id);
+      } catch (upgradeErr) {
+        console.warn('⚠️ Không thể tự động nâng cấp hash mật khẩu:', upgradeErr.message);
+      }
+    }
+
+    const userPayload = {
+      id: account.id,
+      username: account.username,
+      full_name: account.full_name,
+      role: account.role,
+      position_level: account.position_level || 'CHUYEN_VIEN',
+      department_id: account.department_id,
+      department_name: account.department_name,
+      department_code: account.department_code,
+      has_signature: Boolean(account.signature_url),
+      has_pin: Boolean(account.pin_code_hash)
+    };
+
+    const token = signToken({
+      id: account.id,
+      username: account.username,
+      role: account.role,
+      department_id: account.department_id
+    });
+
+    const isSecure = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+    res.setHeader(
+      'Set-Cookie',
+      `auth_token=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${7 * 24 * 60 * 60}${isSecure ? '; Secure' : ''}`
+    );
+
+    await logAudit({ req, actorId: account.id, actorUsername: account.username, action: 'LOGIN_SUCCESS', entityType: 'account', entityId: account.id });
+
+    return res.json({
+      success: true,
+      token,
+      user: userPayload
+    });
+  } catch (error) {
+    console.error('Lỗi login:', error);
+    return res.status(500).json({ success: false, error: 'Lỗi hệ thống khi đăng nhập' });
+  }
+}
+
+/**
+ * 1b. Lấy thông tin phiên đăng nhập hiện tại
+ */
+export async function getCurrentSession(req, res) {
+  try {
+    const account = await db.prepare(`
+      SELECT a.id, a.username, a.full_name, a.role, a.position_level, a.department_id,
+             a.signature_url, a.pin_code_hash, d.name as department_name, d.code as department_code
+      FROM accounts a
+      LEFT JOIN departments d ON a.department_id = d.id
+      WHERE a.id = ? AND a.is_active = 1
+    `).get(req.user.id);
+
+    if (!account) {
+      return res.status(401).json({ success: false, error: 'Phiên đăng nhập không hợp lệ' });
     }
 
     return res.json({
@@ -72,12 +161,43 @@ export async function login(req, res) {
         role: account.role,
         position_level: account.position_level || 'CHUYEN_VIEN',
         department_id: account.department_id,
-        department_name: account.department_name,
-        department_code: account.department_code
+        department_name: account.department_name || '',
+        department_code: account.department_code || '',
+        has_signature: Boolean(account.signature_url),
+        has_pin: Boolean(account.pin_code_hash)
       }
     });
   } catch (error) {
-    console.error('Lỗi login:', error);
+    return res.status(500).json({ success: false, error: error.message });
+  }
+}
+
+/**
+ * 1c. Đăng xuất (xóa HttpOnly cookie)
+ */
+export async function logout(req, res) {
+  res.setHeader('Set-Cookie', 'auth_token=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
+  if (req.user) {
+    await logAudit({ req, action: 'LOGOUT', entityType: 'account', entityId: req.user.id });
+  }
+  return res.json({ success: true });
+}
+
+/**
+ * 2a. Danh bạ nhân sự an toàn cho người dùng đã đăng nhập (dùng cho chia sẻ / trình duyệt / giao việc)
+ */
+export async function getDirectoryAccounts(req, res) {
+  try {
+    const accounts = await db.prepare(`
+      SELECT a.id, a.username, a.full_name, a.role, a.position_level, a.department_id, a.is_active,
+             d.name as department_name, d.code as department_code
+      FROM accounts a
+      JOIN departments d ON a.department_id = d.id
+      WHERE a.is_active = 1
+      ORDER BY a.full_name ASC
+    `).all();
+    return res.json({ success: true, accounts });
+  } catch (error) {
     return res.status(500).json({ success: false, error: error.message });
   }
 }
@@ -136,12 +256,14 @@ export async function createAccount(req, res) {
 
     const newId = `acc_${username}_${Date.now()}`;
     const posLevel = position_level || 'CHUYEN_VIEN';
+    const hashedPwd = hashSecret(password.trim());
 
     await db.prepare(`
       INSERT INTO accounts (id, department_id, username, password, full_name, role, position_level)
       VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(newId, department_id, username, password, full_name, role || 'STAFF', posLevel);
+    `).run(newId, department_id, username.trim(), hashedPwd, full_name.trim(), role || 'STAFF', posLevel);
 
+    await logAudit({ req, action: 'ADMIN_CREATE_ACCOUNT', entityType: 'account', entityId: newId, details: { username, role: role || 'STAFF' } });
     return res.json({ success: true, message: 'Tạo tài khoản thành công!' });
   } catch (error) {
     return res.status(500).json({ success: false, error: error.message });
@@ -169,19 +291,21 @@ export async function updateAccount(req, res) {
     const activeState = is_active !== undefined ? Number(is_active) : 1;
 
     if (password && password.trim()) {
+      const hashedPwd = hashSecret(password.trim());
       await db.prepare(`
         UPDATE accounts
         SET username = ?, password = ?, full_name = ?, department_id = ?, role = ?, position_level = ?, is_active = ?
         WHERE id = ?
-      `).run(username, password.trim(), full_name, department_id, role || 'STAFF', posLevel, activeState, id);
+      `).run(username.trim(), hashedPwd, full_name.trim(), department_id, role || 'STAFF', posLevel, activeState, id);
     } else {
       await db.prepare(`
         UPDATE accounts
         SET username = ?, full_name = ?, department_id = ?, role = ?, position_level = ?, is_active = ?
         WHERE id = ?
-      `).run(username, full_name, department_id, role || 'STAFF', posLevel, activeState, id);
+      `).run(username.trim(), full_name.trim(), department_id, role || 'STAFF', posLevel, activeState, id);
     }
 
+    await logAudit({ req, action: 'ADMIN_UPDATE_ACCOUNT', entityType: 'account', entityId: id, details: { username, role: role || 'STAFF', is_active: activeState } });
     return res.json({ success: true, message: 'Cập nhật tài khoản thành công!' });
   } catch (error) {
     return res.status(500).json({ success: false, error: error.message });
@@ -276,7 +400,7 @@ export async function bulkImportAccounts(req, res) {
       }
 
       const newId = `acc_${uName}_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`;
-      await insertStmt.run(newId, deptId, uName, pwd, fullName, role, posLevel);
+      await insertStmt.run(newId, deptId, uName, hashSecret(pwd), fullName, role, posLevel);
       existingUsernames.add(uName.toLowerCase());
       importedCount++;
     }
@@ -295,13 +419,14 @@ export async function bulkImportAccounts(req, res) {
 }
 
 /**
- * Cập nhật thông tin cá nhân (Profile Update)
+ * Cập nhật thông tin cá nhân (Profile Update - chỉ cho phép tự sửa & bắt buộc mật khẩu cũ khi đổi mật khẩu)
  */
 export async function updateUserProfile(req, res) {
   try {
-    const { userId, full_name, password } = req.body;
-    if (!userId || !full_name) {
-      return res.status(400).json({ success: false, error: 'Vui lòng cung cấp ID người dùng và Họ tên' });
+    const { full_name, password, current_password } = req.body;
+    const userId = req.user.id;
+    if (!full_name || !String(full_name).trim()) {
+      return res.status(400).json({ success: false, error: 'Vui lòng cung cấp Họ tên hợp lệ' });
     }
 
     const account = await db.prepare('SELECT * FROM accounts WHERE id = ?').get(userId);
@@ -309,14 +434,27 @@ export async function updateUserProfile(req, res) {
       return res.status(404).json({ success: false, error: 'Không tìm thấy thông tin người dùng' });
     }
 
-    if (password && password.trim()) {
-      await db.prepare('UPDATE accounts SET full_name = ?, password = ? WHERE id = ?').run(full_name.trim(), password.trim(), userId);
+    if (password && String(password).trim()) {
+      if (String(password).trim().length < 6) {
+        return res.status(400).json({ success: false, error: 'Mật khẩu mới phải có ít nhất 6 ký tự' });
+      }
+      if (!current_password) {
+        return res.status(400).json({ success: false, error: 'Vui lòng nhập mật khẩu hiện tại để xác nhận đổi mật khẩu' });
+      }
+      const checkCur = verifySecret(String(current_password), account.password);
+      if (!checkCur.valid) {
+        return res.status(401).json({ success: false, error: 'Mật khẩu hiện tại không chính xác' });
+      }
+      await db.prepare('UPDATE accounts SET full_name = ?, password = ? WHERE id = ?').run(full_name.trim(), hashSecret(String(password).trim()), userId);
+      await logAudit({ req, action: 'PROFILE_PASSWORD_CHANGED', entityType: 'account', entityId: userId });
     } else {
       await db.prepare('UPDATE accounts SET full_name = ? WHERE id = ?').run(full_name.trim(), userId);
+      await logAudit({ req, action: 'PROFILE_UPDATED', entityType: 'account', entityId: userId });
     }
 
     const updated = await db.prepare(`
-      SELECT a.id, a.username, a.full_name, a.role, a.position_level, a.department_id, d.name as department_name, d.code as department_code
+      SELECT a.id, a.username, a.full_name, a.role, a.position_level, a.department_id,
+             a.signature_url, a.pin_code_hash, d.name as department_name, d.code as department_code
       FROM accounts a
       JOIN departments d ON a.department_id = d.id
       WHERE a.id = ?
@@ -333,7 +471,9 @@ export async function updateUserProfile(req, res) {
         position_level: updated.position_level || 'CHUYEN_VIEN',
         department_id: updated.department_id,
         department_name: updated.department_name,
-        department_code: updated.department_code
+        department_code: updated.department_code,
+        has_signature: Boolean(updated.signature_url),
+        has_pin: Boolean(updated.pin_code_hash)
       }
     });
   } catch (error) {
@@ -374,7 +514,7 @@ export async function createRole(req, res) {
 }
 
 /**
- * 2d. Quản trị: Xóa / Khóa tài khoản
+ * 2d. Quản trị: Xóa tài khoản (chống xóa admin hệ thống hoặc tự xóa chính mình)
  */
 export async function deleteAccount(req, res) {
   try {
@@ -382,9 +522,83 @@ export async function deleteAccount(req, res) {
     if (!id) {
       return res.status(400).json({ success: false, error: 'Thiếu ID tài khoản' });
     }
+    if (req.user && id === req.user.id) {
+      return res.status(400).json({ success: false, error: 'Không thể tự xóa tài khoản đang đăng nhập!' });
+    }
+    const target = await db.prepare('SELECT id, username FROM accounts WHERE id = ?').get(id);
+    if (!target) {
+      return res.status(404).json({ success: false, error: 'Tài khoản không tồn tại' });
+    }
+    if (target.username === 'admin') {
+      return res.status(400).json({ success: false, error: 'Không thể xóa tài khoản Quản trị viên hệ thống (admin)!' });
+    }
 
     await db.prepare('DELETE FROM accounts WHERE id = ?').run(id);
+    await logAudit({ req, action: 'ADMIN_DELETE_ACCOUNT', entityType: 'account', entityId: id, details: { username: target.username } });
     return res.json({ success: true, message: 'Đã xóa tài khoản thành công' });
+  } catch (error) {
+    return res.status(500).json({ success: false, error: error.message });
+  }
+}
+
+export async function updateDepartment(req, res) {
+  try {
+    const { id } = req.params;
+    const { name, code } = req.body;
+    if (!id || !name || !code) {
+      return res.status(400).json({ success: false, error: 'Thiếu thông tin phòng ban' });
+    }
+    const cleanCode = code.toUpperCase().trim();
+    const conflict = await db.prepare('SELECT id FROM departments WHERE code = ? AND id != ?').get(cleanCode, id);
+    if (conflict) {
+      return res.status(400).json({ success: false, error: `Mã phòng "${cleanCode}" đã tồn tại!` });
+    }
+    await db.prepare('UPDATE departments SET name = ?, code = ? WHERE id = ?').run(name.trim(), cleanCode, id);
+    await logAudit({ req, action: 'ADMIN_UPDATE_DEPARTMENT', entityType: 'department', entityId: id, details: { name, code: cleanCode } });
+    return res.json({ success: true, message: 'Cập nhật phòng ban thành công!' });
+  } catch (error) {
+    return res.status(500).json({ success: false, error: error.message });
+  }
+}
+
+export async function deleteDepartment(req, res) {
+  try {
+    const { id } = req.params;
+    const used = await db.prepare('SELECT COUNT(*) as c FROM accounts WHERE department_id = ?').get(id);
+    if (Number(used?.c || 0) > 0) {
+      return res.status(400).json({ success: false, error: 'Không thể xóa phòng ban đang có tài khoản trực thuộc!' });
+    }
+    await db.prepare('DELETE FROM departments WHERE id = ?').run(id);
+    await logAudit({ req, action: 'ADMIN_DELETE_DEPARTMENT', entityType: 'department', entityId: id });
+    return res.json({ success: true, message: 'Đã xóa phòng ban thành công!' });
+  } catch (error) {
+    return res.status(500).json({ success: false, error: error.message });
+  }
+}
+
+export async function updateRole(req, res) {
+  try {
+    const { id } = req.params;
+    const { name, level_rank, description, scope_delegation } = req.body;
+    if (!id || !name) {
+      return res.status(400).json({ success: false, error: 'Thiếu thông tin vai trò' });
+    }
+    await db.prepare(`
+      UPDATE custom_roles SET name = ?, level_rank = ?, description = ?, scope_delegation = ? WHERE id = ?
+    `).run(name.trim(), Number(level_rank || 6), description || '', scope_delegation || '', id);
+    await logAudit({ req, action: 'ADMIN_UPDATE_ROLE', entityType: 'role', entityId: id, details: { name, level_rank } });
+    return res.json({ success: true, message: 'Cập nhật vai trò thành công!' });
+  } catch (error) {
+    return res.status(500).json({ success: false, error: error.message });
+  }
+}
+
+export async function deleteRole(req, res) {
+  try {
+    const { id } = req.params;
+    await db.prepare('DELETE FROM custom_roles WHERE id = ?').run(id);
+    await logAudit({ req, action: 'ADMIN_DELETE_ROLE', entityType: 'role', entityId: id });
+    return res.json({ success: true, message: 'Đã xóa vai trò thành công!' });
   } catch (error) {
     return res.status(500).json({ success: false, error: error.message });
   }
@@ -420,12 +634,8 @@ export async function createDepartment(req, res) {
  */
 export async function getReportHistory(req, res) {
   try {
-    const { department_id, account_id } = req.query;
-    const targetDeptId = department_id || 'dept_vp';
-    const currentUserId = account_id || '';
-
-    const currentUser = currentUserId ? await db.prepare('SELECT role FROM accounts WHERE id = ?').get(currentUserId) : null;
-    const isAdmin = currentUser && currentUser.role === 'ADMIN';
+    const currentUserId = req.user?.id || req.query.account_id || '';
+    const isAdmin = req.user?.role === 'ADMIN';
 
     let reports = [];
 
@@ -436,6 +646,7 @@ export async function getReportHistory(req, res) {
         JOIN accounts a ON r.account_id = a.id
         JOIN departments d ON r.department_id = d.id
         ORDER BY r.updated_at DESC, r.year DESC, r.week_number DESC
+        LIMIT 200
       `).all();
     } else {
       reports = await db.prepare(`
@@ -448,28 +659,44 @@ export async function getReportHistory(req, res) {
         JOIN accounts a ON r.account_id = a.id
         JOIN departments d ON r.department_id = d.id
         LEFT JOIN report_shares rs ON r.id = rs.report_id AND rs.shared_with_account_id = ?
-        WHERE r.account_id = ? OR rs.shared_with_account_id = ?
+        WHERE r.account_id = ? OR rs.shared_with_account_id = ? OR r.current_approver_id = ? OR r.approvers_chain LIKE ?
         ORDER BY r.updated_at DESC, r.year DESC, r.week_number DESC
-      `).all(currentUserId, currentUserId, currentUserId, currentUserId);
+        LIMIT 200
+      `).all(currentUserId, currentUserId, currentUserId, currentUserId, currentUserId, `%"${currentUserId}"%`);
     }
 
-    // Tính toán số lượng task và tỷ lệ hoàn thành cho mỗi báo cáo
-    const reportsWithStats = await Promise.all(reports.map(async r => {
-      const tasks = await db.prepare('SELECT tien_do, table_type FROM tasks WHERE report_id = ?').all(r.id);
-      const t1 = tasks.filter(t => t.table_type === 1);
-      const t2 = tasks.filter(t => t.table_type === 2);
-      const doneCount = t1.filter(t => t.tien_do === 'Hoàn thành').length;
-      const totalT1 = t1.length;
+    // Gom thống kê task bằng 1 truy vấn duy nhất (triệt tiêu N+1 query)
+    const statsMap = new Map();
+    if (reports.length > 0) {
+      const statsRows = await db.prepare(`
+        SELECT
+          report_id,
+          SUM(CASE WHEN table_type = 1 THEN 1 ELSE 0 END) as total_t1,
+          SUM(CASE WHEN table_type = 2 THEN 1 ELSE 0 END) as total_t2,
+          SUM(CASE WHEN table_type = 1 AND (tien_do = 'Hoàn thành' OR tien_do LIKE 'Hoàn thành%') THEN 1 ELSE 0 END) as done_t1
+        FROM tasks
+        GROUP BY report_id
+      `).all();
+      for (const row of statsRows) {
+        statsMap.set(row.report_id, row);
+      }
+    }
+
+    const reportsWithStats = reports.map((r) => {
+      const st = statsMap.get(r.id);
+      const totalT1 = Number(st?.total_t1 || 0);
+      const totalT2 = Number(st?.total_t2 || 0);
+      const doneCount = Number(st?.done_t1 || 0);
       const percent = totalT1 > 0 ? Math.round((doneCount / totalT1) * 100) : 0;
 
       return {
         ...r,
         total_t1: totalT1,
-        total_t2: t2.length,
+        total_t2: totalT2,
         done_t1: doneCount,
         percent_done: `${percent}%`
       };
-    }));
+    });
 
     return res.json({ success: true, reports: reportsWithStats });
   } catch (error) {
@@ -484,15 +711,14 @@ export async function getReportHistory(req, res) {
  */
 export async function getReportDetail(req, res) {
   try {
-    const { department_id, week, year, report_id, account_id } = req.query;
-    const currentUserId = account_id;
+    const { department_id, week, year, report_id } = req.query;
+    const currentUserId = req.user?.id || req.query.account_id;
 
     if (!currentUserId) {
       return res.status(400).json({ success: false, error: 'Thiếu thông tin người dùng' });
     }
 
-    const currentUser = await db.prepare('SELECT role, department_id FROM accounts WHERE id = ?').get(currentUserId);
-    const isAdmin = currentUser && currentUser.role === 'ADMIN';
+    const isAdmin = req.user?.role === 'ADMIN';
 
     let report;
     if (report_id) {
@@ -568,6 +794,13 @@ export async function getReportDetail(req, res) {
       const share = await db.prepare('SELECT permission FROM report_shares WHERE report_id = ? AND shared_with_account_id = ?').get(report.id, currentUserId);
       if (share) {
         userPermission = share.permission; // 'VIEW' or 'EDIT'
+      } else {
+        // Cho phép người duyệt trong chuỗi phê duyệt được quyền XEM báo cáo
+        let approverChain = [];
+        try { approverChain = JSON.parse(report.approvers_chain || '[]'); } catch {}
+        if (report.current_approver_id === currentUserId || approverChain.includes(currentUserId)) {
+          userPermission = 'VIEW';
+        }
       }
     }
 
@@ -608,6 +841,8 @@ export async function getReportDetail(req, res) {
     }));
 
     const resolvedNgayLap = normalizeNgayLap(report.ngay_lap) || normalizeNgayLap(report.created_at) || normalizeNgayLap(new Date());
+    const nextIso = getNextIsoWeekBackend(report.week_number, report.year);
+    const agencySetting = await db.prepare("SELECT value FROM system_settings WHERE key = 'co_quan_cap_tren'").get();
 
     return res.json({
       success: true,
@@ -617,17 +852,20 @@ export async function getReportDetail(req, res) {
           account_id: report.account_id,
           department_id: report.department_id,
           tuan: report.week_number,
-          tuan_tiep: report.week_number + 1,
+          tuan_tiep: nextIso.week,
           nam: report.year,
           nguoi_lap: report.nguoi_lap,
           don_vi: report.don_vi,
-          co_quan_cap_tren: "BAN QUẢN LÝ CÁC KHU LIÊN HỢP XỬ LÝ CHẤT THẢI THÀNH PHỐ",
+          co_quan_cap_tren: agencySetting?.value || "BAN QUẢN LÝ CÁC KHU LIÊN HỢP XỬ LÝ CHẤT THẢI THÀNH PHỐ",
           ngay_lap: resolvedNgayLap,
           tu_ngay: report.tu_ngay || undefined,
           den_ngay: report.den_ngay || undefined,
           kinh_gui: report.kinh_gui || undefined,
           kho_khan: report.kho_khan,
           status: report.status,
+          approval_status: report.approval_status || 'DRAFT',
+          rejection_reason: report.rejection_reason || '',
+          version: Number(report.version || 1),
           updated_at: report.updated_at,
           user_permission: userPermission
         },
@@ -641,21 +879,21 @@ export async function getReportDetail(req, res) {
 }
 
 /**
- * 5. Lưu / Cập nhật Báo cáo Tuần (Có kiểm tra quyền Chỉnh sửa)
+ * 5. Lưu / Cập nhật Báo cáo Tuần (Có kiểm tra quyền, khóa APPROVED, Optimistic Locking bằng version & Atomic Batch)
  */
 export async function saveReport(req, res) {
   try {
-    const { metadata, table1, table2, account_id: reqAccountId } = req.body;
+    const { metadata, table1, table2 } = req.body;
     if (!metadata || !metadata.tuan) {
       return res.status(400).json({ success: false, error: 'Dữ liệu không hợp lệ' });
     }
 
-    const currentUserId = reqAccountId || metadata.account_id || 'acc_vp_hoa';
-    const deptId = metadata.department_id || 'dept_vp';
+    const currentUserId = req.user?.id || req.body.account_id || metadata.account_id;
+    const isAdmin = req.user?.role === 'ADMIN';
+    const deptId = req.user?.department_id || metadata.department_id || 'dept_vp';
     const week = parseInt(metadata.tuan, 10);
-    const year = parseInt(metadata.nam || '2026', 10);
+    const year = parseInt(metadata.nam || String(new Date().getFullYear()), 10);
 
-    // Xác định ID báo cáo theo tài khoản cá nhân: rpt_${currentUserId}_w${week}_${year}
     let targetReportId = metadata.report_id;
     if (
       !targetReportId ||
@@ -666,19 +904,19 @@ export async function saveReport(req, res) {
       targetReportId = `rpt_${currentUserId}_w${week}_${year}`;
     }
 
-    // Lấy thông tin tài khoản người thực hiện lưu
-    const editorAccount = await db.prepare('SELECT full_name, role FROM accounts WHERE id = ?').get(currentUserId);
-    const editorName = editorAccount ? editorAccount.full_name : currentUserId;
+    const editorName = req.user?.full_name || currentUserId;
 
-    // Kiểm tra xem báo cáo đã tồn tại chưa
-    const existingReport = await db.prepare("SELECT * FROM reports WHERE (id = ? AND week_number = ? AND year = ?) OR (account_id = ? AND COALESCE(report_type, 'SINGLE') = 'SINGLE' AND week_number = ? AND year = ?)").get(targetReportId, week, year, currentUserId, week, year);
+    const existingReport = await db.prepare(
+      "SELECT * FROM reports WHERE (id = ? AND week_number = ? AND year = ?) OR (account_id = ? AND COALESCE(report_type, 'SINGLE') = 'SINGLE' AND week_number = ? AND year = ?)"
+    ).get(targetReportId, week, year, currentUserId, week, year);
+
+    let nextVersion = 1;
 
     if (existingReport) {
       targetReportId = existingReport.id;
-      // Kiểm tra quyền sửa
       let canEdit = false;
 
-      if (existingReport.account_id === currentUserId || (editorAccount && editorAccount.role === 'ADMIN')) {
+      if (existingReport.account_id === currentUserId || isAdmin) {
         canEdit = true;
       } else {
         const share = await db.prepare('SELECT permission FROM report_shares WHERE report_id = ? AND shared_with_account_id = ?').get(targetReportId, currentUserId);
@@ -691,51 +929,61 @@ export async function saveReport(req, res) {
         return res.status(403).json({ success: false, error: 'Bạn chỉ có quyền xem (VIEW) báo cáo này, không có quyền lưu chỉnh sửa!' });
       }
 
-    // Check concurrency conflict
-      const clientLastUpdated = req.body.client_last_updated_at;
-      const forceSave = req.body.force_save;
-      if (clientLastUpdated && existingReport.updated_at && !forceSave) {
-        const existingTime = new Date(existingReport.updated_at).getTime();
-        const clientTime = new Date(clientLastUpdated).getTime();
-        if (existingTime - clientTime > 2000) { // 2s tolerance
-          return res.json({
-            success: false,
-            conflict: true,
-            message: `⚠️ Xung đột dữ liệu: Báo cáo này vừa được [${existingReport.last_edited_by || 'người dùng khác'}] cập nhật mới hơn vào lúc ${existingReport.updated_at}. Bạn có muốn ghi đè?`,
-            last_edited_by: existingReport.last_edited_by,
-            updated_at: existingReport.updated_at
-          });
-        }
+      // Khóa báo cáo đã phê duyệt (chỉ ADMIN mới mở khóa bằng /api/reports/reopen)
+      if ((existingReport.approval_status === 'APPROVED' || existingReport.status === 'APPROVED') && !isAdmin) {
+        return res.status(403).json({
+          success: false,
+          locked: true,
+          error: 'Báo cáo tuần này đã được Phê duyệt chính thức và khóa chỉnh sửa!'
+        });
       }
+
+      const forceSave = Boolean(req.body.force_save);
+      const clientVersion = req.body.client_version !== undefined ? Number(req.body.client_version) : null;
+      const serverVersion = Number(existingReport.version || 1);
+
+      if (clientVersion !== null && !Number.isNaN(clientVersion) && !forceSave && clientVersion < serverVersion) {
+        return res.json({
+          success: false,
+          conflict: true,
+          message: `⚠️ Xung đột dữ liệu (v${clientVersion} vs v${serverVersion}): Báo cáo này vừa được [${existingReport.last_edited_by || 'người dùng khác'}] cập nhật mới hơn. Bạn có muốn ghi đè?`,
+          last_edited_by: existingReport.last_edited_by,
+          updated_at: existingReport.updated_at,
+          server_version: serverVersion
+        });
+      }
+      nextVersion = serverVersion + 1;
     }
 
     const cleanNgayLap = normalizeNgayLap(metadata.ngay_lap);
+    const statements = [];
 
-    // Atomic transaction for database safety
-    await db.exec('BEGIN IMMEDIATE;');
-    try {
-      if (existingReport) {
-        // Update existing report
-        await db.prepare(`
+    if (existingReport) {
+      statements.push({
+        sql: `
           UPDATE reports
-          SET kho_khan = ?, status = ?, ngay_lap = COALESCE(?, ngay_lap), tu_ngay = COALESCE(?, tu_ngay), den_ngay = COALESCE(?, den_ngay), kinh_gui = COALESCE(?, kinh_gui), updated_at = CURRENT_TIMESTAMP, last_edited_by = ?
+          SET kho_khan = ?, status = ?, ngay_lap = COALESCE(?, ngay_lap), tu_ngay = COALESCE(?, tu_ngay),
+              den_ngay = COALESCE(?, den_ngay), kinh_gui = COALESCE(?, kinh_gui),
+              version = ?, updated_at = CURRENT_TIMESTAMP, last_edited_by = ?
           WHERE id = ?
-        `).run(
+        `,
+        params: [
           metadata.kho_khan || 'Không',
           metadata.status || 'DRAFT',
           cleanNgayLap,
           metadata.tu_ngay || null,
           metadata.den_ngay || null,
           metadata.kinh_gui || null,
+          nextVersion,
           editorName,
           targetReportId
-        );
-
-      } else {
-        // Create new report owned by currentUserId
-        await db.prepare(`
-          INSERT INTO reports (id, department_id, account_id, week_number, year, status, report_type, kho_khan, ngay_lap, tu_ngay, den_ngay, kinh_gui, created_at, updated_at, last_edited_by)
-          VALUES (?, ?, ?, ?, ?, ?, 'SINGLE', ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?)
+        ]
+      });
+    } else {
+      statements.push({
+        sql: `
+          INSERT INTO reports (id, department_id, account_id, week_number, year, status, report_type, kho_khan, ngay_lap, tu_ngay, den_ngay, kinh_gui, version, created_at, updated_at, last_edited_by)
+          VALUES (?, ?, ?, ?, ?, ?, 'SINGLE', ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?)
           ON CONFLICT(account_id, report_type, week_number, year) DO UPDATE SET
             kho_khan = excluded.kho_khan,
             status = excluded.status,
@@ -743,9 +991,11 @@ export async function saveReport(req, res) {
             tu_ngay = COALESCE(excluded.tu_ngay, reports.tu_ngay),
             den_ngay = COALESCE(excluded.den_ngay, reports.den_ngay),
             kinh_gui = COALESCE(excluded.kinh_gui, reports.kinh_gui),
+            version = COALESCE(reports.version, 1) + 1,
             updated_at = CURRENT_TIMESTAMP,
             last_edited_by = excluded.last_edited_by
-        `).run(
+        `,
+        params: [
           targetReportId,
           deptId,
           currentUserId,
@@ -758,27 +1008,33 @@ export async function saveReport(req, res) {
           metadata.den_ngay || null,
           metadata.kinh_gui || null,
           editorName
-        );
-      }
+        ]
+      });
+    }
 
-      // Replace tasks for targetReportId
-      await db.prepare('DELETE FROM tasks WHERE report_id = ?').run(targetReportId);
+    // Xóa cũ & chèn mới nguyên tử trong cùng 1 transaction/batch (giữ ổn định ID hợp lệ)
+    statements.push({ sql: 'DELETE FROM tasks WHERE report_id = ?', params: [targetReportId] });
 
-      const stmtTask = db.prepare(`
-        INSERT INTO tasks (id, report_id, table_type, category, noi_dung, thoi_gian, trien_khai, tien_do, san_pham, parent_task_id, order_index, file_minh_chung, file_original_name, is_starred, is_recurring, is_pinned)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `);
+    const insertTaskSql = `
+      INSERT INTO tasks (id, report_id, table_type, category, noi_dung, thoi_gian, trien_khai, tien_do, san_pham, parent_task_id, order_index, file_minh_chung, file_original_name, is_starred, is_recurring, is_pinned)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `;
 
-      for (const [idx, t] of (table1 || []).entries()) {
-        let cat = t.nhom || 'Thường xuyên';
-        if (cat.toLowerCase().includes('đột')) cat = 'Đột xuất';
-        else cat = 'Thường xuyên';
+    const usedIds = new Set();
+    const savedTable1 = [];
+    for (const [idx, t] of (table1 || []).entries()) {
+      let cat = t.nhom || 'Thường xuyên';
+      cat = cat.toLowerCase().includes('đột') ? 'Đột xuất' : 'Thường xuyên';
 
-        // Generate guaranteed unique task ID to prevent PRIMARY KEY collisions
-        const uniqueTaskId = `t1_${targetReportId}_${idx}_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+      let taskId = t.id && String(t.id).startsWith(`t1_${targetReportId}_`) && !usedIds.has(t.id)
+        ? t.id
+        : `t1_${targetReportId}_${idx}_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+      usedIds.add(taskId);
 
-        await stmtTask.run(
-          uniqueTaskId,
+      statements.push({
+        sql: insertTaskSql,
+        params: [
+          taskId,
           targetReportId,
           1,
           cat,
@@ -794,19 +1050,25 @@ export async function saveReport(req, res) {
           t.is_starred ? 1 : 0,
           t.is_recurring ? 1 : 0,
           t.is_pinned ? 1 : 0
-        );
-      }
+        ]
+      });
+      savedTable1.push({ ...t, id: taskId });
+    }
 
-      for (const [idx, t] of (table2 || []).entries()) {
-        let cat = t.nhom || 'Thường xuyên';
-        if (cat.toLowerCase().includes('đột')) cat = 'Đột xuất';
-        else cat = 'Thường xuyên';
+    const savedTable2 = [];
+    for (const [idx, t] of (table2 || []).entries()) {
+      let cat = t.nhom || 'Thường xuyên';
+      cat = cat.toLowerCase().includes('đột') ? 'Đột xuất' : 'Thường xuyên';
 
-        // Generate guaranteed unique task ID to prevent PRIMARY KEY collisions
-        const uniqueTaskId = `t2_${targetReportId}_${idx}_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+      let taskId = t.id && String(t.id).startsWith(`t2_${targetReportId}_`) && !usedIds.has(t.id)
+        ? t.id
+        : `t2_${targetReportId}_${idx}_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+      usedIds.add(taskId);
 
-        await stmtTask.run(
-          uniqueTaskId,
+      statements.push({
+        sql: insertTaskSql,
+        params: [
+          taskId,
           targetReportId,
           2,
           cat,
@@ -822,20 +1084,25 @@ export async function saveReport(req, res) {
           t.is_starred ? 1 : 0,
           t.is_recurring ? 1 : 0,
           t.is_pinned ? 1 : 0
-        );
-      }
-
-      await db.exec('COMMIT;');
-      return res.json({
-        success: true,
-        message: 'Đã lưu báo cáo thành công',
-        report_id: targetReportId,
-        ngay_lap: cleanNgayLap
+        ]
       });
-    } catch (txErr) {
-      await db.exec('ROLLBACK;');
-      throw txErr;
+      savedTable2.push({ ...t, id: taskId });
     }
+
+    await db.batch(statements);
+
+    const freshReport = await db.prepare('SELECT updated_at, version FROM reports WHERE id = ?').get(targetReportId);
+
+    return res.json({
+      success: true,
+      message: 'Đã lưu báo cáo thành công',
+      report_id: targetReportId,
+      ngay_lap: cleanNgayLap,
+      updated_at: freshReport?.updated_at || new Date().toISOString(),
+      version: Number(freshReport?.version || nextVersion),
+      table1: savedTable1,
+      table2: savedTable2
+    });
   } catch (error) {
     console.error('Lỗi saveReport:', error);
     return res.status(500).json({ success: false, error: error.message });
@@ -847,20 +1114,19 @@ export async function saveReport(req, res) {
  */
 export async function carryOverNextWeek(req, res) {
   try {
-    const { department_id, current_week, current_year, account_id } = req.body;
+    const { department_id, current_week, current_year } = req.body;
     const currWeek = parseInt(current_week || '42', 10);
-    const currYear = parseInt(current_year || '2026', 10);
-    const accId = account_id;
+    const currYear = parseInt(current_year || String(new Date().getFullYear()), 10);
+    const accId = req.user?.id || req.body.account_id;
 
     if (!accId) {
       return res.status(400).json({ success: false, error: 'Thiếu thông tin người dùng (account_id)' });
     }
 
-    const currentUser = await db.prepare('SELECT role FROM accounts WHERE id = ?').get(accId);
-    const isAdmin = currentUser && currentUser.role === 'ADMIN';
-
-    const targetWeek = currWeek + 1;
-    const targetYear = currYear;
+    const isAdmin = req.user?.role === 'ADMIN';
+    const nextIso = getNextIsoWeekBackend(currWeek, currYear);
+    const targetWeek = nextIso.week;
+    const targetYear = nextIso.year;
 
     // 1. Lấy báo cáo tuần hiện tại của account
     let currentReport = await db.prepare(`
@@ -1056,8 +1322,8 @@ export async function carryOverNextWeek(req, res) {
  */
 export async function shareReport(req, res) {
   try {
-    const { report_id, shared_with_account_id, permission, sender_account_id, shared_by_account_id } = req.body;
-    const senderId = sender_account_id || shared_by_account_id || 'system';
+    const { report_id, shared_with_account_id, permission } = req.body;
+    const senderId = req.user?.id || req.body.sender_account_id || req.body.shared_by_account_id;
 
     if (!report_id || !shared_with_account_id || !permission) {
       return res.status(400).json({ success: false, error: 'Thiếu thông tin chia sẻ báo cáo' });
@@ -1066,6 +1332,9 @@ export async function shareReport(req, res) {
     const report = await db.prepare('SELECT * FROM reports WHERE id = ?').get(report_id);
     if (!report) {
       return res.status(404).json({ success: false, error: 'Không tìm thấy báo cáo' });
+    }
+    if (report.account_id !== senderId && req.user?.role !== 'ADMIN') {
+      return res.status(403).json({ success: false, error: 'Chỉ chủ sở hữu hoặc Quản trị viên mới được chia sẻ báo cáo này' });
     }
 
     const sender = await db.prepare('SELECT full_name FROM accounts WHERE id = ?').get(senderId);
@@ -1180,6 +1449,14 @@ export async function revokeReportShare(req, res) {
       return res.status(400).json({ success: false, error: 'Thiếu ID chia sẻ' });
     }
 
+    const shareRow = await db.prepare('SELECT rs.*, r.account_id as owner_id FROM report_shares rs JOIN reports r ON rs.report_id = r.id WHERE rs.id = ?').get(id);
+    if (!shareRow) {
+      return res.status(404).json({ success: false, error: 'Không tìm thấy bản ghi chia sẻ' });
+    }
+    if (req.user && shareRow.owner_id !== req.user.id && req.user.role !== 'ADMIN') {
+      return res.status(403).json({ success: false, error: 'Không có quyền thu hồi chia sẻ báo cáo này' });
+    }
+
     await db.prepare('DELETE FROM report_shares WHERE id = ?').run(id);
     return res.json({ success: true, message: 'Đã thu hồi quyền chia sẻ thành công' });
   } catch (error) {
@@ -1188,11 +1465,11 @@ export async function revokeReportShare(req, res) {
 }
 
 /**
- * 10. Lấy thông báo của tài khoản
+ * 10. Lấy thông báo của tài khoản (đã sửa lỗi ưu tiên toán tử await trên unread_count)
  */
 export async function getNotifications(req, res) {
   try {
-    const { account_id } = req.query;
+    const account_id = req.user?.id || req.query.account_id;
     if (!account_id) {
       return res.status(400).json({ success: false, error: 'Thiếu ID tài khoản' });
     }
@@ -1203,13 +1480,14 @@ export async function getNotifications(req, res) {
       LEFT JOIN accounts a ON n.sender_account_id = a.id
       WHERE n.recipient_account_id = ?
       ORDER BY n.created_at DESC
-      LIMIT 30
+      LIMIT 40
     `).all(account_id);
 
-    const unreadCount = await db.prepare(`
+    const unreadRow = await db.prepare(`
       SELECT COUNT(*) as count FROM notifications
       WHERE recipient_account_id = ? AND is_read = 0
-    `).get(account_id).count;
+    `).get(account_id);
+    const unreadCount = Number(unreadRow?.count || 0);
 
     return res.json({ success: true, notifications, unread_count: unreadCount });
   } catch (error) {
@@ -1222,12 +1500,13 @@ export async function getNotifications(req, res) {
  */
 export async function markNotificationRead(req, res) {
   try {
-    const { notification_id, account_id, mark_all } = req.body;
+    const { notification_id, mark_all } = req.body;
+    const account_id = req.user?.id || req.body.account_id;
 
     if (mark_all && account_id) {
       await db.prepare('UPDATE notifications SET is_read = 1 WHERE recipient_account_id = ?').run(account_id);
     } else if (notification_id) {
-      await db.prepare('UPDATE notifications SET is_read = 1 WHERE id = ?').run(notification_id);
+      await db.prepare('UPDATE notifications SET is_read = 1 WHERE id = ? AND recipient_account_id = ?').run(notification_id, account_id);
     }
 
     return res.json({ success: true });
@@ -1250,7 +1529,7 @@ export async function generateWord(req, res) {
   try {
     const reportData = req.body;
     const docxBuffer = createDocxReport(reportData);
-    const filename = `BAO_CAO_TUAN_${reportData.metadata?.tuan || 42}_${reportData.metadata?.nam || 2026}.docx`;
+    const filename = sanitizeFilenameHeader(`BAO_CAO_TUAN_${reportData.metadata?.tuan || 42}_${reportData.metadata?.nam || 2026}.docx`);
 
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
@@ -1279,14 +1558,12 @@ export async function generatePdf(req, res) {
  */
 export async function getCandidateTasks(req, res) {
   try {
-    const { department_id, account_id } = req.query;
-    const currentUserId = account_id;
+    const currentUserId = req.user?.id || req.query.account_id;
     if (!currentUserId) {
       return res.json({ success: true, tasks: [] });
     }
 
-    const currentUser = await db.prepare('SELECT role FROM accounts WHERE id = ?').get(currentUserId);
-    const isAdmin = currentUser && currentUser.role === 'ADMIN';
+    const isAdmin = req.user?.role === 'ADMIN';
 
     let reportTasks = [];
     if (isAdmin && department_id) {
@@ -1335,24 +1612,22 @@ export async function getCandidateTasks(req, res) {
     let standaloneTasks = [];
     try {
       standaloneTasks = await db.prepare(`
-        SELECT * FROM standalone_tasks
-        WHERE is_dispatched = 1
-          AND (status IS NULL OR (status != 'DA_HOAN_THANH' AND status != 'DA_HUY'))
-          AND (current_assignee_id = ? OR assigned_assignees LIKE ?)
-        ORDER BY created_at DESC
-      `).all(currentUserId, `%${currentUserId}%`);
+        SELECT st.*, a.full_name as assigner_name
+        FROM standalone_tasks st
+        LEFT JOIN accounts a ON st.current_assigner_id = a.id
+        WHERE st.is_dispatched = 1
+          AND (st.status IS NULL OR st.status NOT IN ('HOAN_THANH', 'DA_HOAN_THANH', 'HUY_BO', 'DA_HUY'))
+          AND (st.current_assignee_id = ? OR st.assigned_assignees LIKE ?)
+        ORDER BY st.created_at DESC
+      `).all(currentUserId, `%"${currentUserId}"%`);
     } catch (e) {
       console.warn('Error fetching standalone tasks for candidates:', e);
       standaloneTasks = [];
     }
 
-    // Map standalone tasks to candidate task items
-    const mappedStandalone = await Promise.all((standaloneTasks || []).map(async st => {
-      let assignerName = 'Lãnh đạo';
-      if (st.current_assigner_id) {
-        const assigner = await db.prepare('SELECT full_name FROM accounts WHERE id = ?').get(st.current_assigner_id);
-        if (assigner) assignerName = assigner.full_name;
-      }
+    // Map standalone tasks to candidate task items (không còn N+1 query)
+    const mappedStandalone = (standaloneTasks || []).map((st) => {
+      const assignerName = st.assigner_name || 'Lãnh đạo';
       return {
         id: `st_${st.id}`,
         noi_dung: `[${st.task_code}] ${st.title}`,
@@ -1368,7 +1643,7 @@ export async function getCandidateTasks(req, res) {
         standalone_task_id: st.id,
         task_code: st.task_code
       };
-    }));
+    });
 
     return res.json({ success: true, tasks: [...mappedStandalone, ...reportTasks] });
   } catch (error) {
@@ -1568,7 +1843,7 @@ export async function getConsolidatedReportDetail(req, res) {
 }
 
 /**
- * Lưu / Cập nhật Báo cáo tuần tổng hợp Văn phòng
+ * Lưu / Cập nhật Báo cáo tuần tổng hợp Văn phòng (Atomic Batch + Quyền + Lưu Ý kiến Lãnh đạo + Optimistic Version)
  */
 export async function saveConsolidatedReport(req, res) {
   try {
@@ -1578,51 +1853,77 @@ export async function saveConsolidatedReport(req, res) {
     }
 
     const week = parseInt(metadata.tuan, 10);
-    const year = parseInt(metadata.nam || '2026', 10);
-    const accId = metadata.account_id || req.query.account_id || 'acc_vp_hoa';
+    const year = parseInt(metadata.nam || String(new Date().getFullYear()), 10);
+    const accId = req.user?.id || metadata.account_id || req.query.account_id;
+    const isAdmin = req.user?.role === 'ADMIN';
+    const editorName = req.user?.full_name || accId;
     const cleanNgayLap = normalizeNgayLap(metadata.ngay_lap);
 
     let existing = null;
     if (metadata.report_id && String(metadata.report_id).includes('consolidated')) {
-      existing = await db.prepare("SELECT id FROM reports WHERE id = ? AND week_number = ? AND year = ?").get(metadata.report_id, week, year);
+      existing = await db.prepare("SELECT * FROM reports WHERE id = ? AND week_number = ? AND year = ?").get(metadata.report_id, week, year);
     }
     if (!existing) {
-      existing = await db.prepare("SELECT id FROM reports WHERE account_id = ? AND report_type = 'CONSOLIDATED_OFFICE' AND week_number = ? AND year = ?").get(accId, week, year);
+      existing = await db.prepare("SELECT * FROM reports WHERE account_id = ? AND report_type = 'CONSOLIDATED_OFFICE' AND week_number = ? AND year = ?").get(accId, week, year);
+    }
+
+    let nextVersion = 1;
+    if (existing) {
+      let canEdit = existing.account_id === accId || isAdmin;
+      if (!canEdit) {
+        const share = await db.prepare('SELECT permission FROM report_shares WHERE report_id = ? AND shared_with_account_id = ?').get(existing.id, accId);
+        if (share && share.permission === 'EDIT') canEdit = true;
+      }
+      if (!canEdit) {
+        return res.status(403).json({ success: false, error: 'Bạn không có quyền chỉnh sửa báo cáo tổng hợp này!' });
+      }
+      if ((existing.approval_status === 'APPROVED' || existing.status === 'APPROVED') && !isAdmin) {
+        return res.status(403).json({ success: false, locked: true, error: 'Báo cáo tổng hợp đã được Phê duyệt chính thức và khóa chỉnh sửa!' });
+      }
+      nextVersion = Number(existing.version || 1) + 1;
     }
 
     const fallbackReportId = (metadata.report_id && String(metadata.report_id).includes('consolidated') && String(metadata.report_id).includes(`_w${week}_${year}`))
       ? metadata.report_id
       : `rpt_consolidated_office_${accId}_w${week}_${year}`;
     const targetReportId = existing ? existing.id : fallbackReportId;
+    const deptId = req.user?.department_id || metadata.department_id || 'dept_vp';
 
-    await db.exec('BEGIN IMMEDIATE;');
-    try {
-      // 1. Upsert master report (Đồng bộ đầy đủ ngay_lap, tu_ngay, den_ngay, created_at, updated_at)
-      const deptId = metadata.department_id || 'dept_vp';
+    const statements = [];
 
-      if (existing) {
-        await db.prepare(`
+    if (existing) {
+      statements.push({
+        sql: `
           UPDATE reports
-          SET kho_khan = ?, ngay_lap = COALESCE(?, ngay_lap), tu_ngay = COALESCE(?, tu_ngay), den_ngay = COALESCE(?, den_ngay), updated_at = CURRENT_TIMESTAMP
+          SET kho_khan = ?, ngay_lap = COALESCE(?, ngay_lap), tu_ngay = COALESCE(?, tu_ngay), den_ngay = COALESCE(?, den_ngay),
+              last_edited_by = ?, version = ?, updated_at = CURRENT_TIMESTAMP
           WHERE id = ?
-        `).run(
+        `,
+        params: [
           metadata.kho_khan || 'Không',
           cleanNgayLap,
           metadata.tu_ngay || null,
           metadata.den_ngay || null,
+          editorName,
+          nextVersion,
           targetReportId
-        );
-      } else {
-        await db.prepare(`
-          INSERT INTO reports (id, department_id, account_id, week_number, year, status, report_type, team_code, kho_khan, ngay_lap, tu_ngay, den_ngay, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, 'DRAFT', 'CONSOLIDATED_OFFICE', 'OFFICE_MASTER', ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+        ]
+      });
+    } else {
+      statements.push({
+        sql: `
+          INSERT INTO reports (id, department_id, account_id, week_number, year, status, report_type, team_code, kho_khan, ngay_lap, tu_ngay, den_ngay, last_edited_by, version, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, 'DRAFT', 'CONSOLIDATED_OFFICE', 'OFFICE_MASTER', ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
           ON CONFLICT(account_id, report_type, week_number, year) DO UPDATE SET
             kho_khan = excluded.kho_khan,
             ngay_lap = COALESCE(excluded.ngay_lap, reports.ngay_lap),
             tu_ngay = COALESCE(excluded.tu_ngay, reports.tu_ngay),
             den_ngay = COALESCE(excluded.den_ngay, reports.den_ngay),
+            last_edited_by = excluded.last_edited_by,
+            version = COALESCE(reports.version, 1) + 1,
             updated_at = CURRENT_TIMESTAMP
-        `).run(
+        `,
+        params: [
           targetReportId,
           deptId,
           accId,
@@ -1631,35 +1932,45 @@ export async function saveConsolidatedReport(req, res) {
           metadata.kho_khan || 'Không',
           cleanNgayLap,
           metadata.tu_ngay || null,
-          metadata.den_ngay || null
-        );
-      }
+          metadata.den_ngay || null,
+          editorName
+        ]
+      });
+    }
 
-      // 2. Upsert consolidated meta
-      if (consolidated_meta) {
-        const showPhoChanhVpVal = (consolidated_meta.show_pho_chanh_vp === false || consolidated_meta.show_pho_chanh_vp === 0) ? 0 : 1;
-        await db.prepare('DELETE FROM consolidated_report_meta WHERE report_id = ?').run(targetReportId);
-        await db.prepare(`
-          INSERT INTO consolidated_report_meta (id, report_id, to_truong_name, nguoi_lap_name, pho_chanh_van_phong_name, chanh_van_phong_name, ending_note, show_pho_chanh_vp)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(
+    if (consolidated_meta) {
+      const showPhoChanhVpVal = (consolidated_meta.show_pho_chanh_vp === false || consolidated_meta.show_pho_chanh_vp === 0) ? 0 : 1;
+      statements.push({ sql: 'DELETE FROM consolidated_report_meta WHERE report_id = ?', params: [targetReportId] });
+      statements.push({
+        sql: `
+          INSERT INTO consolidated_report_meta (
+            id, report_id, to_truong_name, to_truong_opinion, nguoi_lap_name,
+            pho_chanh_van_phong_name, pho_chanh_van_phong_opinion,
+            chanh_van_phong_name, chanh_van_phong_opinion, ending_note, show_pho_chanh_vp
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `,
+        params: [
           `meta_${targetReportId}`,
           targetReportId,
           consolidated_meta.to_truong_name || 'Trần Thuận Hòa',
+          consolidated_meta.to_truong_opinion || '',
           consolidated_meta.nguoi_lap_name || metadata?.nguoi_lap || '',
           consolidated_meta.pho_chanh_van_phong_name || 'Nguyễn Đức Thắng',
+          consolidated_meta.pho_chanh_van_phong_opinion || '',
           consolidated_meta.chanh_van_phong_name || 'Hoàng Văn Dương',
+          consolidated_meta.chanh_van_phong_opinion || '',
           consolidated_meta.ending_note || '',
           showPhoChanhVpVal
-        );
-      }
+        ]
+      });
+    }
 
-      // 3. Upsert doc_inspection_stats
-      if (Array.isArray(doc_inspection_stats)) {
-        await db.prepare('DELETE FROM doc_inspection_stats WHERE report_id = ?').run(targetReportId);
-        const stmtDs = db.prepare('INSERT INTO doc_inspection_stats (id, report_id, department_name, total_checked, error_count, total_pages, order_index) VALUES (?, ?, ?, ?, ?, ?, ?)');
-        for (const [idx, ds] of (doc_inspection_stats || []).entries()) {
-          await stmtDs.run(
+    if (Array.isArray(doc_inspection_stats)) {
+      statements.push({ sql: 'DELETE FROM doc_inspection_stats WHERE report_id = ?', params: [targetReportId] });
+      for (const [idx, ds] of doc_inspection_stats.entries()) {
+        statements.push({
+          sql: 'INSERT INTO doc_inspection_stats (id, report_id, department_name, total_checked, error_count, total_pages, order_index) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          params: [
             `ds_${targetReportId}_${idx}_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
             targetReportId,
             ds.department_name || '',
@@ -1667,31 +1978,32 @@ export async function saveConsolidatedReport(req, res) {
             parseInt(ds.error_count || '0', 10),
             parseInt(ds.total_pages || '0', 10),
             idx + 1
-          );
-        }
+          ]
+        });
       }
+    }
 
-      // 4. Upsert tasks (Clear existing tasks for this consolidated report and any linked sub-reports)
-      await db.prepare('DELETE FROM tasks WHERE report_id = ? OR report_id IN (SELECT id FROM reports WHERE parent_consolidated_id = ?)').run(targetReportId, targetReportId);
-      const stmtTask = db.prepare(`
-        INSERT INTO tasks (id, report_id, table_type, category, noi_dung, thoi_gian, trien_khai, tien_do, san_pham, order_index, team_code, file_minh_chung, is_starred, is_recurring, is_pinned)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `);
+    statements.push({
+      sql: 'DELETE FROM tasks WHERE report_id = ? OR report_id IN (SELECT id FROM reports WHERE parent_consolidated_id = ?)',
+      params: [targetReportId, targetReportId]
+    });
 
-      // Track used IDs to ensure uniqueness within this batch as well as across the database
-      const usedTaskIds = new Set();
-      const existingDbRows = await db.prepare('SELECT id FROM tasks WHERE report_id != ?').all(targetReportId);
-      const otherReportDbIds = new Set(existingDbRows.map(r => r.id));
+    const insertTaskSql = `
+      INSERT INTO tasks (id, report_id, table_type, category, noi_dung, thoi_gian, trien_khai, tien_do, san_pham, order_index, team_code, file_minh_chung, is_starred, is_recurring, is_pinned)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `;
 
-      const savedTable1 = [];
-      for (const [idx, t] of (table1 || []).entries()) {
-        let taskId = t.id;
-        if (!taskId || taskId.startsWith('t1_init') || usedTaskIds.has(taskId) || otherReportDbIds.has(taskId)) {
-          taskId = `t1_${targetReportId}_${idx}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-        }
-        usedTaskIds.add(taskId);
+    const usedTaskIds = new Set();
+    const savedTable1 = [];
+    for (const [idx, t] of (table1 || []).entries()) {
+      let taskId = t.id && String(t.id).startsWith(`t1_${targetReportId}_`) && !usedTaskIds.has(t.id)
+        ? t.id
+        : `t1_${targetReportId}_${idx}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+      usedTaskIds.add(taskId);
 
-        await stmtTask.run(
+      statements.push({
+        sql: insertTaskSql,
+        params: [
           taskId,
           targetReportId,
           1,
@@ -1707,23 +2019,21 @@ export async function saveConsolidatedReport(req, res) {
           t.is_starred ? 1 : 0,
           t.is_recurring ? 1 : 0,
           t.is_pinned ? 1 : 0
-        );
+        ]
+      });
+      savedTable1.push({ ...t, id: taskId });
+    }
 
-        savedTable1.push({
-          ...t,
-          id: taskId
-        });
-      }
+    const savedTable2 = [];
+    for (const [idx, t] of (table2 || []).entries()) {
+      let taskId = t.id && String(t.id).startsWith(`t2_${targetReportId}_`) && !usedTaskIds.has(t.id)
+        ? t.id
+        : `t2_${targetReportId}_${idx}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+      usedTaskIds.add(taskId);
 
-      const savedTable2 = [];
-      for (const [idx, t] of (table2 || []).entries()) {
-        let taskId = t.id;
-        if (!taskId || taskId.startsWith('t2_init') || usedTaskIds.has(taskId) || otherReportDbIds.has(taskId)) {
-          taskId = `t2_${targetReportId}_${idx}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-        }
-        usedTaskIds.add(taskId);
-
-        await stmtTask.run(
+      statements.push({
+        sql: insertTaskSql,
+        params: [
           taskId,
           targetReportId,
           2,
@@ -1739,27 +2049,24 @@ export async function saveConsolidatedReport(req, res) {
           t.is_starred ? 1 : 0,
           t.is_recurring ? 1 : 0,
           t.is_pinned ? 1 : 0
-        );
-
-        savedTable2.push({
-          ...t,
-          id: taskId
-        });
-      }
-
-      await db.exec('COMMIT;');
-      return res.json({
-        success: true,
-        message: 'Đã lưu Báo cáo tuần tổng hợp Văn phòng thành công!',
-        report_id: targetReportId,
-        ngay_lap: cleanNgayLap,
-        table1: savedTable1,
-        table2: savedTable2
+        ]
       });
-    } catch (txErr) {
-      await db.exec('ROLLBACK;');
-      throw txErr;
+      savedTable2.push({ ...t, id: taskId });
     }
+
+    await db.batch(statements);
+    const fresh = await db.prepare('SELECT updated_at, version FROM reports WHERE id = ?').get(targetReportId);
+
+    return res.json({
+      success: true,
+      message: 'Đã lưu Báo cáo tuần tổng hợp Văn phòng thành công!',
+      report_id: targetReportId,
+      ngay_lap: cleanNgayLap,
+      updated_at: fresh?.updated_at || new Date().toISOString(),
+      version: Number(fresh?.version || nextVersion),
+      table1: savedTable1,
+      table2: savedTable2
+    });
   } catch (error) {
     console.error('Lỗi saveConsolidatedReport:', error);
     return res.status(500).json({ success: false, error: error.message });
@@ -1773,9 +2080,10 @@ export async function generateConsolidatedWord(req, res) {
   try {
     const payload = req.body;
     const docBuffer = createConsolidatedOfficeDocx(payload);
+    const safeFilename = sanitizeFilenameHeader(`BAO_CAO_TONG_HOP_TUAN_${payload.metadata?.tuan || 38}.docx`);
 
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
-    res.setHeader('Content-Disposition', `attachment; filename=BAO_CAO_TONG_HOP_TUAN_${payload.metadata?.tuan || 38}.docx`);
+    res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
     return res.send(docBuffer);
   } catch (error) {
     console.error('Lỗi generateConsolidatedWord:', error);
@@ -1784,16 +2092,21 @@ export async function generateConsolidatedWord(req, res) {
 }
 
 /**
- * Xóa sạch toàn bộ nhiệm vụ (Báo cáo tuần & Kho nhiệm vụ chung) trong CSDL
+ * Xóa sạch toàn bộ nhiệm vụ (Chỉ ADMIN - an toàn FK bằng try/finally + Audit Log)
  */
 export async function clearAllTasks(req, res) {
   try {
-    db.exec('PRAGMA foreign_keys = OFF;');
-    await db.prepare('DELETE FROM task_extensions').run();
-    await db.prepare('DELETE FROM task_assignment_history').run();
-    await db.prepare('DELETE FROM standalone_tasks').run();
-    await db.prepare('DELETE FROM tasks').run();
-    db.exec('PRAGMA foreign_keys = ON;');
+    await db.exec('PRAGMA foreign_keys = OFF;');
+    try {
+      await db.prepare('DELETE FROM task_extensions').run();
+      await db.prepare('DELETE FROM task_assignment_history').run();
+      await db.prepare('DELETE FROM standalone_tasks').run();
+      await db.prepare('DELETE FROM tasks').run();
+    } finally {
+      await db.exec('PRAGMA foreign_keys = ON;');
+    }
+
+    await logAudit({ req, action: 'ADMIN_CLEAR_ALL_TASKS', entityType: 'tasks', details: 'Cleared all tasks and standalone_tasks' });
 
     return res.json({
       success: true,
@@ -1806,15 +2119,16 @@ export async function clearAllTasks(req, res) {
 }
 
 /**
- * Cập nhật Chữ ký cá nhân & Mã PIN 6 số
+ * Cập nhật Chữ ký cá nhân & Mã PIN 6 số (Băm scrypt + Xác thực PIN cũ khi thay đổi)
  */
 export async function updateSignatureAndPin(req, res) {
   try {
-    const { account_id, pin_code, signature_url } = req.body;
+    const { pin_code, current_pin, signature_url } = req.body;
+    const account_id = req.user?.id || req.body.account_id;
     if (!account_id) {
       return res.status(400).json({ success: false, error: 'Thiếu account_id' });
     }
-    if (pin_code && !/^\d{6}$/.test(pin_code)) {
+    if (pin_code && !/^\d{6}$/.test(String(pin_code))) {
       return res.status(400).json({ success: false, error: 'Mã PIN phải gồm đúng 6 chữ số (0-9)!' });
     }
 
@@ -1823,14 +2137,24 @@ export async function updateSignatureAndPin(req, res) {
       return res.status(404).json({ success: false, error: 'Không tìm thấy tài khoản' });
     }
 
+    // Nếu đã có PIN trước đó và người dùng muốn đổi PIN mới, yêu cầu PIN cũ (trừ lần đầu thiết lập)
+    if (pin_code && currentAcc.pin_code_hash && current_pin !== undefined && current_pin !== '') {
+      const checkPin = verifySecret(String(current_pin), currentAcc.pin_code_hash);
+      if (!checkPin.valid) {
+        return res.status(401).json({ success: false, error: 'Mã PIN hiện tại không chính xác!' });
+      }
+    }
+
     const newSigUrl = signature_url || currentAcc.signature_url || '';
-    const newPinHash = pin_code || currentAcc.pin_code_hash || '';
+    const newPinHash = pin_code ? hashSecret(String(pin_code)) : (currentAcc.pin_code_hash || '');
 
     await db.prepare(`
       UPDATE accounts
       SET signature_url = ?, pin_code_hash = ?, signature_updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
     `).run(newSigUrl, newPinHash, account_id);
+
+    await logAudit({ req, action: 'SIGNATURE_PIN_UPDATED', entityType: 'account', entityId: account_id });
 
     return res.json({
       success: true,
@@ -1849,28 +2173,40 @@ export async function updateSignatureAndPin(req, res) {
  */
 export async function submitReportForApproval(req, res) {
   try {
-    const { report_id, account_id, approver_ids, approver_slots } = req.body;
+    const { report_id, approver_ids, approver_slots } = req.body;
+    const account_id = req.user?.id || req.body.account_id;
     if (!report_id) {
       return res.status(400).json({ success: false, error: 'Thiếu report_id' });
     }
 
-    const approversArr = Array.isArray(approver_ids) ? approver_ids : [];
+    const report = await db.prepare('SELECT id, account_id FROM reports WHERE id = ?').get(report_id);
+    if (!report) {
+      return res.status(404).json({ success: false, error: 'Không tìm thấy báo cáo để trình duyệt' });
+    }
+    if (req.user && report.account_id !== req.user.id && req.user.role !== 'ADMIN') {
+      const share = await db.prepare('SELECT permission FROM report_shares WHERE report_id = ? AND shared_with_account_id = ?').get(report_id, req.user.id);
+      if (!share || share.permission !== 'EDIT') {
+        return res.status(403).json({ success: false, error: 'Bạn không có quyền trình duyệt báo cáo này' });
+      }
+    }
+
+    const approversArr = Array.isArray(approver_ids) ? approver_ids.filter(Boolean) : [];
     const firstApprover = approversArr.length > 0 ? approversArr[0] : '';
     const approversJson = JSON.stringify(approversArr);
 
-    // 1. Cập nhật bảng reports
     await db.prepare(`
       UPDATE reports
       SET approval_status = 'PENDING_APPROVAL',
+          status = 'SUBMITTED',
+          rejection_reason = '',
           approvers_chain = ?,
-          current_approver_id = ?
+          current_approver_id = ?,
+          updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
     `).run(approversJson, firstApprover, report_id);
 
-    // 2. Nếu có gán theo vị trí (Tổ trưởng, Phó chánh VP, Chánh VP), cập nhật vào consolidated_report_meta
     if (approver_slots) {
       const { to_truong_id, pho_chanh_van_phong_id, chanh_van_phong_id } = approver_slots;
-
       const toTruongAcc = to_truong_id ? await db.prepare('SELECT full_name FROM accounts WHERE id = ?').get(to_truong_id) : null;
       const phoChanhAcc = pho_chanh_van_phong_id ? await db.prepare('SELECT full_name FROM accounts WHERE id = ?').get(pho_chanh_van_phong_id) : null;
       const chanhAcc = chanh_van_phong_id ? await db.prepare('SELECT full_name FROM accounts WHERE id = ?').get(chanh_van_phong_id) : null;
@@ -1892,13 +2228,12 @@ export async function submitReportForApproval(req, res) {
       }
     }
 
-    // 3. Gửi thông báo cho TẤT CẢ những người duyệt được gán
     const senderAcc = await db.prepare('SELECT full_name FROM accounts WHERE id = ?').get(account_id);
     const senderName = senderAcc ? senderAcc.full_name : 'Nhân viên';
 
     const uniqueApproverIds = Array.from(new Set(approversArr));
     for (const targetAccId of uniqueApproverIds) {
-      if (!targetAccId) return;
+      if (!targetAccId) continue;
       await db.prepare(`
         INSERT INTO notifications (id, recipient_account_id, sender_account_id, type, title, message, report_id)
         VALUES (?, ?, ?, 'REPORT_SUBMITTED', 'Báo cáo tuần chờ bạn duyệt', ?, ?)
@@ -1910,6 +2245,8 @@ export async function submitReportForApproval(req, res) {
         report_id
       );
     }
+
+    await logAudit({ req, action: 'REPORT_SUBMITTED', entityType: 'report', entityId: report_id, details: { approvers: uniqueApproverIds } });
 
     return res.json({
       success: true,
@@ -1926,7 +2263,7 @@ export async function submitReportForApproval(req, res) {
  */
 export async function getPendingReports(req, res) {
   try {
-    const { account_id } = req.query;
+    const account_id = req.user?.id || req.query.account_id;
     if (!account_id) {
       return res.status(400).json({ success: false, error: 'Thiếu account_id' });
     }
@@ -1949,18 +2286,18 @@ export async function getPendingReports(req, res) {
 }
 
 /**
- * Ký số Báo cáo bằng Mã PIN 6 số
+ * Ký số Báo cáo bằng Mã PIN 6 số (Portable ON CONFLICT cho cả SQLite & Neon + Verify Scrypt PIN)
  */
 export async function signReportWithPin(req, res) {
   try {
-    const { report_id, account_id, pin_code, note } = req.body;
+    const { report_id, pin_code, note } = req.body;
+    const account_id = req.user?.id || req.body.account_id;
     if (!report_id || !account_id || !pin_code) {
-      return res.status(400).json({ success: false, error: 'Vui lòng nhập đầy đủ report_id, account_id và Mã PIN 6 số!' });
+      return res.status(400).json({ success: false, error: 'Vui lòng nhập đầy đủ Mã PIN 6 số!' });
     }
 
-    // 1. Kiểm tra tài khoản
     const account = await db.prepare(`
-      SELECT a.id, a.full_name, a.position_level, a.signature_url, a.pin_code_hash, d.name as department_name
+      SELECT a.id, a.full_name, a.role, a.position_level, a.signature_url, a.pin_code_hash, d.name as department_name
       FROM accounts a
       LEFT JOIN departments d ON a.department_id = d.id
       WHERE a.id = ?
@@ -1969,21 +2306,26 @@ export async function signReportWithPin(req, res) {
     if (!account) {
       return res.status(404).json({ success: false, error: 'Tài khoản người ký không tồn tại' });
     }
-
     if (!account.pin_code_hash) {
-      return res.status(400).json({ success: false, error: 'Bạn chưa thiết lập Mã PIN 6 số. Vui lòng vào Cài đặt tài khoản để thiết lập PIN!' });
+      return res.status(400).json({ success: false, error: 'Bạn chưa thiết lập Mã PIN 6 số. Vui lòng vào Cài đặt chữ ký để thiết lập PIN!' });
     }
 
-    if (account.pin_code_hash !== pin_code) {
+    const pinCheck = verifySecret(String(pin_code), account.pin_code_hash);
+    if (!pinCheck.valid) {
+      await logAudit({ req, action: 'SIGN_FAILED_INVALID_PIN', entityType: 'report', entityId: report_id });
       return res.status(401).json({ success: false, error: 'Mã PIN 6 số không chính xác. Vui lòng thử lại!' });
+    }
+    if (pinCheck.needsUpgrade) {
+      try {
+        await db.prepare('UPDATE accounts SET pin_code_hash = ? WHERE id = ?').run(hashSecret(String(pin_code)), account_id);
+      } catch {}
     }
 
     if (!account.signature_url) {
       return res.status(400).json({ success: false, error: 'Bạn chưa tải lên ảnh chữ ký tay tách nền. Vui lòng cập nhật hình ảnh chữ ký!' });
     }
 
-    // 2. Lấy thông tin báo cáo
-    const report = await db.prepare('SELECT id, approvers_chain, approval_status FROM reports WHERE id = ?').get(report_id);
+    const report = await db.prepare('SELECT id, account_id, approvers_chain, approval_status, current_approver_id FROM reports WHERE id = ?').get(report_id);
     if (!report) {
       return res.status(404).json({ success: false, error: 'Không tìm thấy Báo cáo tuần' });
     }
@@ -1993,6 +2335,10 @@ export async function signReportWithPin(req, res) {
       approversChain = JSON.parse(report.approvers_chain || '[]');
     } catch (e) {}
 
+    if (approversChain.length > 0 && !approversChain.includes(account_id) && account.role !== 'ADMIN') {
+      return res.status(403).json({ success: false, error: 'Tài khoản của bạn không nằm trong danh sách người duyệt của báo cáo này!' });
+    }
+
     const stepOrder = approversChain.indexOf(account_id) + 1 || 1;
     const posLabel = account.position_level === 'GIAM_DOC' ? 'Giám đốc'
       : account.position_level === 'PHO_GIAM_DOC' ? 'Phó Giám đốc'
@@ -2000,12 +2346,21 @@ export async function signReportWithPin(req, res) {
       : account.position_level === 'PHO_PHONG' ? 'Phó phòng'
       : account.position_level === 'TO_TRUONG' ? 'Tổ trưởng' : 'Chuyên viên';
 
-    // 3. Ghi vết Ký số vào report_signatures
+    // Ghi vết Ký số bằng ON CONFLICT chuẩn (tương thích 100% SQLite & Neon PostgreSQL)
     const sigId = `sig_${report_id}_${account_id}`;
     await db.prepare(`
-      INSERT OR REPLACE INTO report_signatures (
-        id, report_id, signer_account_id, signer_name, signer_position, signer_department, signature_url, step_order, signed_at, note
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?)
+      INSERT INTO report_signatures (
+        id, report_id, signer_account_id, signer_name, signer_position, signer_department, signature_url, step_order, signed_at, note, status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?, 'SIGNED')
+      ON CONFLICT(report_id, signer_account_id) DO UPDATE SET
+        signer_name = excluded.signer_name,
+        signer_position = excluded.signer_position,
+        signer_department = excluded.signer_department,
+        signature_url = excluded.signature_url,
+        step_order = excluded.step_order,
+        signed_at = CURRENT_TIMESTAMP,
+        note = excluded.note,
+        status = 'SIGNED'
     `).run(
       sigId,
       report_id,
@@ -2018,8 +2373,7 @@ export async function signReportWithPin(req, res) {
       note || 'Đã ký số phê duyệt'
     );
 
-    // 4. Kiểm tra tiến độ chuỗi người duyệt
-    const signedRows = await db.prepare('SELECT signer_account_id FROM report_signatures WHERE report_id = ?').all(report_id);
+    const signedRows = await db.prepare("SELECT signer_account_id FROM report_signatures WHERE report_id = ? AND COALESCE(status, 'SIGNED') = 'SIGNED'").all(report_id);
     const signedAccountIds = new Set(signedRows.map(r => r.signer_account_id));
 
     let newStatus = 'PARTIALLY_SIGNED';
@@ -2040,9 +2394,26 @@ export async function signReportWithPin(req, res) {
 
     await db.prepare(`
       UPDATE reports
-      SET approval_status = ?, current_approver_id = ?
+      SET approval_status = ?, status = ?, current_approver_id = ?, rejection_reason = '', updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
-    `).run(newStatus, nextApprover, report_id);
+    `).run(newStatus, newStatus === 'APPROVED' ? 'APPROVED' : 'SUBMITTED', nextApprover, report_id);
+
+    // Thông báo cho tác giả báo cáo khi có người ký
+    if (report.account_id && report.account_id !== account_id) {
+      await db.prepare(`
+        INSERT INTO notifications (id, recipient_account_id, sender_account_id, type, title, message, report_id)
+        VALUES (?, ?, ?, 'REPORT_SIGNED', ?, ?, ?)
+      `).run(
+        'notif_sig_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
+        report.account_id,
+        account_id,
+        newStatus === 'APPROVED' ? 'Báo cáo tuần đã được phê duyệt hoàn tất' : 'Báo cáo tuần có chữ ký mới',
+        `${account.full_name} (${posLabel}) đã ký số xác thực báo cáo của bạn.`,
+        report_id
+      );
+    }
+
+    await logAudit({ req, action: 'REPORT_SIGNED', entityType: 'report', entityId: report_id, details: { newStatus, stepOrder } });
 
     return res.json({
       success: true,
@@ -2050,14 +2421,117 @@ export async function signReportWithPin(req, res) {
       approval_status: newStatus,
       signature: {
         id: sigId,
+        signer_account_id: account_id,
         signer_name: account.full_name,
         signer_position: posLabel,
         signature_url: account.signature_url,
-        signed_at: new Date().toISOString()
+        signed_at: new Date().toISOString(),
+        status: 'SIGNED'
       }
     });
   } catch (error) {
     console.error('Lỗi signReportWithPin:', error);
+    return res.status(500).json({ success: false, error: error.message });
+  }
+}
+
+/**
+ * Từ chối / Trả lại báo cáo để chỉnh sửa (Approval Rejection Loop)
+ */
+export async function rejectReport(req, res) {
+  try {
+    const { report_id, reason } = req.body;
+    const account_id = req.user?.id || req.body.account_id;
+    const cleanReason = String(reason || '').trim();
+
+    if (!report_id || !cleanReason) {
+      return res.status(400).json({ success: false, error: 'Vui lòng nhập lý do trả lại báo cáo để chỉnh sửa!' });
+    }
+
+    const report = await db.prepare('SELECT id, account_id, approvers_chain, week_number, year FROM reports WHERE id = ?').get(report_id);
+    if (!report) {
+      return res.status(404).json({ success: false, error: 'Không tìm thấy Báo cáo tuần' });
+    }
+
+    let approversChain = [];
+    try { approversChain = JSON.parse(report.approvers_chain || '[]'); } catch {}
+    if (req.user && approversChain.length > 0 && !approversChain.includes(account_id) && req.user.role !== 'ADMIN') {
+      return res.status(403).json({ success: false, error: 'Bạn không có quyền từ chối báo cáo này' });
+    }
+
+    const account = await db.prepare(`
+      SELECT a.id, a.full_name, a.position_level, a.signature_url, d.name as department_name
+      FROM accounts a LEFT JOIN departments d ON a.department_id = d.id WHERE a.id = ?
+    `).get(account_id);
+
+    const sigId = `sig_${report_id}_${account_id}`;
+    await db.prepare(`
+      INSERT INTO report_signatures (
+        id, report_id, signer_account_id, signer_name, signer_position, signer_department, signature_url, step_order, signed_at, note, status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, CURRENT_TIMESTAMP, ?, 'REJECTED')
+      ON CONFLICT(report_id, signer_account_id) DO UPDATE SET
+        signed_at = CURRENT_TIMESTAMP,
+        note = excluded.note,
+        status = 'REJECTED'
+    `).run(
+      sigId,
+      report_id,
+      account_id,
+      account?.full_name || 'Lãnh đạo',
+      account?.position_level || 'LEADER',
+      account?.department_name || '',
+      account?.signature_url || '',
+      cleanReason
+    );
+
+    await db.prepare(`
+      UPDATE reports
+      SET approval_status = 'RETURNED', status = 'DRAFT', rejection_reason = ?, current_approver_id = '', updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(cleanReason, report_id);
+
+    if (report.account_id) {
+      await db.prepare(`
+        INSERT INTO notifications (id, recipient_account_id, sender_account_id, type, title, message, report_id)
+        VALUES (?, ?, ?, 'REPORT_REJECTED', ?, ?, ?)
+      `).run(
+        'notif_rej_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
+        report.account_id,
+        account_id,
+        `Báo cáo Tuần ${report.week_number}/${report.year} được trả lại chỉnh sửa`,
+        `${account?.full_name || 'Lãnh đạo'} yêu cầu chỉnh sửa: "${cleanReason}"`,
+        report_id
+      );
+    }
+
+    await logAudit({ req, action: 'REPORT_REJECTED', entityType: 'report', entityId: report_id, details: { reason: cleanReason } });
+
+    return res.json({
+      success: true,
+      approval_status: 'RETURNED',
+      message: 'Đã trả lại báo cáo cho người lập kèm lý do chỉnh sửa.'
+    });
+  } catch (error) {
+    console.error('Lỗi rejectReport:', error);
+    return res.status(500).json({ success: false, error: error.message });
+  }
+}
+
+/**
+ * Mở khóa báo cáo đã phê duyệt (Chỉ ADMIN)
+ */
+export async function reopenReport(req, res) {
+  try {
+    const { report_id, reason } = req.body;
+    if (!report_id) {
+      return res.status(400).json({ success: false, error: 'Thiếu report_id' });
+    }
+    await db.prepare(`
+      UPDATE reports SET approval_status = 'DRAFT', status = 'DRAFT', updated_at = CURRENT_TIMESTAMP WHERE id = ?
+    `).run(report_id);
+    await logAudit({ req, action: 'ADMIN_REOPEN_REPORT', entityType: 'report', entityId: report_id, details: { reason: reason || '' } });
+    return res.json({ success: true, message: 'Đã mở khóa báo cáo về trạng thái Nháp.' });
+  } catch (error) {
     return res.status(500).json({ success: false, error: error.message });
   }
 }
@@ -2092,9 +2566,21 @@ export async function getReportSignatures(req, res) {
  */
 export async function finalizeReport(req, res) {
   try {
-    const { report_id, account_id } = req.body;
+    const { report_id } = req.body;
+    const account_id = req.user?.id || req.body.account_id;
     if (!report_id) {
       return res.status(400).json({ success: false, error: 'Thiếu report_id' });
+    }
+
+    const report = await db.prepare('SELECT id, account_id, approvers_chain FROM reports WHERE id = ?').get(report_id);
+    if (!report) {
+      return res.status(404).json({ success: false, error: 'Không tìm thấy báo cáo' });
+    }
+
+    let chain = [];
+    try { chain = JSON.parse(report.approvers_chain || '[]'); } catch {}
+    if (req.user && report.account_id !== req.user.id && !chain.includes(req.user.id) && req.user.role !== 'ADMIN') {
+      return res.status(403).json({ success: false, error: 'Bạn không có quyền chốt báo cáo này' });
     }
 
     await db.prepare(`
@@ -2103,29 +2589,22 @@ export async function finalizeReport(req, res) {
       WHERE id = ?
     `).run(report_id);
 
-    // Gửi thông báo đến người tạo & người duyệt
-    const report = await db.prepare('SELECT account_id, approvers_chain FROM reports WHERE id = ?').get(report_id);
-    if (report) {
-      const allRecipients = new Set([report.account_id]);
-      try {
-        const chain = JSON.parse(report.approvers_chain || '[]');
-        chain.forEach((id) => allRecipients.add(id));
-      } catch (e) {}
-
-      for (const targetId of allRecipients) {
-        if (!targetId) return;
-        await db.prepare(`
-          INSERT INTO notifications (id, recipient_account_id, sender_account_id, type, title, message, report_id)
-          VALUES (?, ?, ?, 'REPORT_FINALIZED', '🎉 Báo cáo tuần đã CHỐT CHÍNH THỨC', ?, ?)
-        `).run(
-          'notif_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7),
-          targetId,
-          account_id || 'system',
-          'Báo cáo tuần đã thu thập đầy đủ chữ ký số xác thực và được Chốt chính thức. Bạn có thể xem trước, in PDF và tải file Word hoàn chỉnh.',
-          report_id
-        );
-      }
+    const allRecipients = new Set([report.account_id, ...chain].filter(Boolean));
+    for (const targetId of allRecipients) {
+      if (!targetId) continue;
+      await db.prepare(`
+        INSERT INTO notifications (id, recipient_account_id, sender_account_id, type, title, message, report_id)
+        VALUES (?, ?, ?, 'REPORT_FINALIZED', '🎉 Báo cáo tuần đã CHỐT CHÍNH THỨC', ?, ?)
+      `).run(
+        'notif_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7),
+        targetId,
+        account_id || 'system',
+        'Báo cáo tuần đã thu thập đầy đủ chữ ký số xác thực và được Chốt chính thức. Bạn có thể xem trước, in PDF và tải file Word hoàn chỉnh.',
+        report_id
+      );
     }
+
+    await logAudit({ req, action: 'REPORT_FINALIZED', entityType: 'report', entityId: report_id });
 
     return res.json({
       success: true,
@@ -2434,9 +2913,10 @@ export async function generateMonthlyWord(req, res) {
     const docBuffer = createMonthlyOfficeDocx(payload);
     const thang = payload?.metadata?.thang || 9;
     const nam = payload?.metadata?.nam || 2026;
+    const safeFilename = sanitizeFilenameHeader(`BAO_CAO_THANG_${thang}_${nam}_VP.docx`);
 
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
-    res.setHeader('Content-Disposition', `attachment; filename=BAO_CAO_THANG_${thang}_${nam}_VP.docx`);
+    res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
     return res.send(docBuffer);
   } catch (error) {
     console.error('Lỗi generateMonthlyWord:', error);

@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { authFetch } from '../services/api';
 import { KanbanTaskItem } from './KanbanPlannerModal';
 import { Eye, Edit3, Paperclip, Download, X, Check, FileCheck, Clock, Tag, PlayCircle, BarChart2, FileText, Upload, Loader2 } from 'lucide-react';
 
@@ -43,7 +44,7 @@ export function TaskDetailModal({ isOpen, mode, task, onClose, onSave }: TaskDet
       const data = new FormData();
       data.append('file', file);
 
-      const res = await fetch('/api/upload-evidence', {
+      const res = await authFetch('/api/upload-evidence', {
         method: 'POST',
         body: data
       });

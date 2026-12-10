@@ -4,113 +4,102 @@ import path from 'path';
 import fs from 'fs';
 import multer from 'multer';
 
-// Import controllers
+// Controllers & Middleware
 import * as reportController from './controllers/reportController.js';
 import * as standaloneTaskController from './controllers/standaloneTaskController.js';
+import * as enterpriseController from './controllers/enterpriseController.js';
+import * as aiController from './controllers/aiController.js';
+import {
+  securityHeaders,
+  requireAuth,
+  requireRole,
+  createRateLimiter,
+  validateUploadFile
+} from './middleware/auth.js';
 
 const app = express();
 
-app.use(cors());
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+app.use(securityHeaders);
 
-// Static uploads serving for proof of completion files (fallback for local files)
+// CORS hardening: tôn trọng ALLOWED_ORIGINS nếu được cấu hình, hỗ trợ credentials
+const allowedOrigins = (process.env.ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+app.use(
+  cors({
+    origin(origin, callback) {
+      if (!origin || allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error('Origin không được phép truy cập API'));
+    },
+    credentials: true
+  })
+);
+
+app.use(express.json({ limit: '10mb' }));
+app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+
+// Static uploads serving với headers chống Stored XSS
 const uploadsDir = path.join(process.cwd(), 'uploads');
 if (!fs.existsSync(uploadsDir)) {
   try {
     fs.mkdirSync(uploadsDir, { recursive: true });
   } catch (e) {}
 }
-app.use('/uploads', express.static(uploadsDir));
+app.use(
+  '/uploads',
+  express.static(uploadsDir, {
+    setHeaders(res, filePath) {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      const ext = path.extname(filePath).toLowerCase();
+      const inlineSafe = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.pdf'];
+      if (!inlineSafe.includes(ext)) {
+        res.setHeader('Content-Disposition', 'attachment');
+      }
+    }
+  })
+);
 
-// Multer memory storage for serverless / Cloudinary streaming
+// Multer memory storage với allowlist định dạng an toàn (tối đa 15MB)
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 50 * 1024 * 1024 } // 50MB
+  limits: { fileSize: 15 * 1024 * 1024 },
+  fileFilter(req, file, cb) {
+    const check = validateUploadFile(file);
+    if (!check.ok) {
+      return cb(new Error(check.error));
+    }
+    return cb(null, true);
+  }
 });
 
-// File Upload Endpoint
-app.post('/api/upload-evidence', upload.single('file'), reportController.uploadEvidence);
+const loginLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  keyPrefix: 'login',
+  message: 'Bạn đã thử đăng nhập quá nhiều lần. Vui lòng chờ 15 phút trước khi thử lại.'
+});
 
-// API Endpoints - Auth & Departments
-app.post('/api/auth/login', reportController.login);
-app.get('/api/departments', reportController.getDepartments);
+const signLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  keyPrefix: 'sign',
+  message: 'Bạn đã nhập PIN ký số quá nhiều lần. Vui lòng thử lại sau 15 phút.'
+});
 
-// API Endpoints - User Profile
-app.put('/api/user/profile', reportController.updateUserProfile);
+const aiLimiter = createRateLimiter({
+  windowMs: 5 * 60 * 1000,
+  max: 25,
+  keyPrefix: 'ai',
+  message: 'Bạn đang gửi quá nhiều yêu cầu Trợ lý AI. Vui lòng đợi ít phút.'
+});
 
-// API Endpoints - Admin Management
-app.get('/api/admin/accounts', reportController.getAccounts);
-app.post('/api/admin/accounts', reportController.createAccount);
-app.post('/api/admin/accounts/bulk-import', reportController.bulkImportAccounts);
-app.put('/api/admin/accounts/:id', reportController.updateAccount);
-app.post('/api/admin/accounts/:id/toggle-status', reportController.toggleAccountStatus);
-app.delete('/api/admin/accounts/:id', reportController.deleteAccount);
-app.post('/api/admin/departments', reportController.createDepartment);
-app.get('/api/admin/roles', reportController.getRoles);
-app.post('/api/admin/roles', reportController.createRole);
-app.delete('/api/admin/tasks/clear-all', reportController.clearAllTasks);
-
-// API Endpoints - Standalone Task Pool (Kho Nhiệm Vụ Chung Phân Cấp)
-app.get('/api/standalone-tasks', standaloneTaskController.getTasks);
-app.get('/api/standalone-tasks/accounts-by-position', standaloneTaskController.getAccountsByPosition);
-app.post('/api/standalone-tasks', standaloneTaskController.createTask);
-app.post('/api/standalone-tasks/assign', standaloneTaskController.assignTask);
-app.post('/api/standalone-tasks/stage-assignee', standaloneTaskController.stageAssignee);
-app.post('/api/standalone-tasks/unstage-assignee', standaloneTaskController.unstageAssignee);
-app.post('/api/standalone-tasks/request-extension', standaloneTaskController.requestExtension);
-app.post('/api/standalone-tasks/approve-extension', standaloneTaskController.approveExtension);
-app.post('/api/standalone-tasks/dismiss-pool', standaloneTaskController.dismissPoolTask);
-app.delete('/api/standalone-tasks/:id', standaloneTaskController.deleteTask);
-app.post('/api/standalone-tasks/publish-plan', standaloneTaskController.publishPlan);
-app.get('/api/standalone-tasks/synced-directive', standaloneTaskController.getSyncedDirectiveTasks);
-app.post('/api/standalone-tasks/batch-import', standaloneTaskController.batchImportTasks);
-app.post('/api/standalone-tasks/bulk-stage-assignee', standaloneTaskController.bulkStageAssignee);
-app.post('/api/standalone-tasks/bulk-delete', standaloneTaskController.bulkDeleteTasks);
-app.post('/api/standalone-tasks/complete', standaloneTaskController.completeTask);
-
-// API Endpoints - Reports & History & Carry-Over Core
-app.get('/api/reports/history', reportController.getReportHistory);
-app.get('/api/reports/detail', reportController.getReportDetail);
-app.get('/api/reports/candidate-tasks', reportController.getCandidateTasks);
-app.post('/api/reports/save', reportController.saveReport);
-app.post('/api/reports/carry-over', reportController.carryOverNextWeek);
-
-// API Endpoints - Consolidated Office Reports (Nghị định 30)
-app.get('/api/reports/consolidated/detail', reportController.getConsolidatedReportDetail);
-app.post('/api/reports/consolidated/save', reportController.saveConsolidatedReport);
-app.post('/api/generate-word-consolidated', reportController.generateConsolidatedWord);
-
-// API Endpoints - Monthly Office Reports (Báo Cáo Tháng - Độc lập 100%)
-app.get('/api/reports/monthly/detail', reportController.getMonthlyReportDetail);
-app.get('/api/reports/monthly/history', reportController.getMonthlyReportHistory);
-app.post('/api/reports/monthly/save', reportController.saveMonthlyReport);
-app.post('/api/reports/monthly/auto-aggregate', reportController.autoAggregateMonthlyReport);
-app.post('/api/generate-word-monthly', reportController.generateMonthlyWord);
-
-// API Endpoints - Report Sharing & Permissions
-app.post('/api/reports/share', reportController.shareReport);
-app.get('/api/reports/shares', reportController.getReportShares);
-app.delete('/api/reports/shares/:id', reportController.revokeReportShare);
-
-// API Endpoints - Notifications System
-app.get('/api/notifications', reportController.getNotifications);
-app.post('/api/notifications/mark-read', reportController.markNotificationRead);
-
-// API Endpoints - Digital Signature & Approval Workflow
-app.post('/api/user/signature-pin', reportController.updateSignatureAndPin);
-app.post('/api/reports/submit-approval', reportController.submitReportForApproval);
-app.get('/api/reports/pending-approval', reportController.getPendingReports);
-app.post('/api/reports/sign', reportController.signReportWithPin);
-app.get('/api/reports/signatures', reportController.getReportSignatures);
-app.post('/api/reports/finalize', reportController.finalizeReport);
-
-// Sync & Export Endpoints
-app.get('/api/sync', reportController.syncData);
-app.post('/api/sync', reportController.syncData);
-app.post('/api/generate-word', reportController.generateWord);
-app.post('/api/generate-pdf', reportController.generatePdf);
-
+/* ==========================================================================
+   PUBLIC ENDPOINTS (Health, Auth Login/Logout, Scheduled Cron)
+   ========================================================================== */
 app.get('/api/health', (req, res) => {
   res.json({
     status: 'ok',
@@ -118,5 +107,146 @@ app.get('/api/health', (req, res) => {
     timestamp: new Date().toISOString()
   });
 });
+
+app.post('/api/auth/login', loginLimiter, reportController.login);
+app.post('/api/auth/logout', reportController.logout);
+app.get('/api/auth/me', requireAuth, reportController.getCurrentSession);
+
+// Cron endpoint hỗ trợ Vercel Cron (CRON_SECRET) hoặc kích hoạt bởi ADMIN
+app.get('/api/cron/reminders', (req, res, next) => {
+  const cronSecret = process.env.CRON_SECRET;
+  if (cronSecret && req.headers.authorization === `Bearer ${cronSecret}`) {
+    return enterpriseController.runReminderJob(req, res);
+  }
+  return requireAuth(req, res, () => requireRole('ADMIN')(req, res, () => enterpriseController.runReminderJob(req, res)));
+});
+app.post('/api/cron/reminders', requireAuth, requireRole('ADMIN'), enterpriseController.runReminderJob);
+
+/* ==========================================================================
+   AUTHENTICATED ENDPOINTS (Yêu cầu JWT / Session hợp lệ)
+   ========================================================================== */
+
+// File Upload Endpoint
+app.post('/api/upload-evidence', requireAuth, (req, res, next) => {
+  upload.single('file')(req, res, (err) => {
+    if (err) {
+      return res.status(400).json({ success: false, error: err.message });
+    }
+    return next();
+  });
+}, reportController.uploadEvidence);
+
+// Directory & Departments (An toàn cho mọi người dùng đã đăng nhập)
+app.get('/api/departments', requireAuth, reportController.getDepartments);
+app.get('/api/directory/accounts', requireAuth, reportController.getDirectoryAccounts);
+app.get('/api/roles', requireAuth, reportController.getRoles);
+
+// User Profile
+app.put('/api/user/profile', requireAuth, reportController.updateUserProfile);
+
+// Admin Management (Bắt buộc quyền ADMIN)
+app.get('/api/admin/accounts', requireAuth, requireRole('ADMIN'), reportController.getAccounts);
+app.post('/api/admin/accounts', requireAuth, requireRole('ADMIN'), reportController.createAccount);
+app.post('/api/admin/accounts/bulk-import', requireAuth, requireRole('ADMIN'), reportController.bulkImportAccounts);
+app.put('/api/admin/accounts/:id', requireAuth, requireRole('ADMIN'), reportController.updateAccount);
+app.post('/api/admin/accounts/:id/toggle-status', requireAuth, requireRole('ADMIN'), reportController.toggleAccountStatus);
+app.delete('/api/admin/accounts/:id', requireAuth, requireRole('ADMIN'), reportController.deleteAccount);
+app.post('/api/admin/departments', requireAuth, requireRole('ADMIN'), reportController.createDepartment);
+app.put('/api/admin/departments/:id', requireAuth, requireRole('ADMIN'), reportController.updateDepartment);
+app.delete('/api/admin/departments/:id', requireAuth, requireRole('ADMIN'), reportController.deleteDepartment);
+app.get('/api/admin/roles', requireAuth, requireRole('ADMIN'), reportController.getRoles);
+app.post('/api/admin/roles', requireAuth, requireRole('ADMIN'), reportController.createRole);
+app.put('/api/admin/roles/:id', requireAuth, requireRole('ADMIN'), reportController.updateRole);
+app.delete('/api/admin/roles/:id', requireAuth, requireRole('ADMIN'), reportController.deleteRole);
+app.delete('/api/admin/tasks/clear-all', requireAuth, requireRole('ADMIN'), reportController.clearAllTasks);
+app.get('/api/admin/audit-logs', requireAuth, requireRole('ADMIN'), enterpriseController.getAuditLogs);
+
+// System Settings
+app.get('/api/settings', requireAuth, enterpriseController.getSystemSettings);
+app.put('/api/settings', requireAuth, requireRole('ADMIN'), enterpriseController.updateSystemSettings);
+
+// Analytics
+app.get('/api/analytics/weekly-trend', requireAuth, enterpriseController.getWeeklyAnalytics);
+
+// Recurring Task Templates (DB-backed)
+app.get('/api/recurring-templates', requireAuth, enterpriseController.getRecurringTemplates);
+app.post('/api/recurring-templates', requireAuth, enterpriseController.createRecurringTemplate);
+app.delete('/api/recurring-templates/:id', requireAuth, enterpriseController.deleteRecurringTemplate);
+
+// Standalone Task Pool (Kho Nhiệm Vụ Chung Phân Cấp)
+app.get('/api/standalone-tasks', requireAuth, standaloneTaskController.getTasks);
+app.get('/api/standalone-tasks/accounts-by-position', requireAuth, standaloneTaskController.getAccountsByPosition);
+app.get('/api/standalone-tasks/pending-extensions', requireAuth, standaloneTaskController.getPendingExtensions);
+app.post('/api/standalone-tasks', requireAuth, standaloneTaskController.createTask);
+app.post('/api/standalone-tasks/assign', requireAuth, standaloneTaskController.assignTask);
+app.post('/api/standalone-tasks/stage-assignee', requireAuth, standaloneTaskController.stageAssignee);
+app.post('/api/standalone-tasks/unstage-assignee', requireAuth, standaloneTaskController.unstageAssignee);
+app.post('/api/standalone-tasks/request-extension', requireAuth, standaloneTaskController.requestExtension);
+app.post('/api/standalone-tasks/approve-extension', requireAuth, standaloneTaskController.approveExtension);
+app.post('/api/standalone-tasks/dismiss-pool', requireAuth, standaloneTaskController.dismissPoolTask);
+app.delete('/api/standalone-tasks/:id', requireAuth, standaloneTaskController.deleteTask);
+app.post('/api/standalone-tasks/publish-plan', requireAuth, standaloneTaskController.publishPlan);
+app.get('/api/standalone-tasks/synced-directive', requireAuth, standaloneTaskController.getSyncedDirectiveTasks);
+app.post('/api/standalone-tasks/batch-import', requireAuth, standaloneTaskController.batchImportTasks);
+app.post('/api/standalone-tasks/bulk-stage-assignee', requireAuth, standaloneTaskController.bulkStageAssignee);
+app.post('/api/standalone-tasks/bulk-delete', requireAuth, standaloneTaskController.bulkDeleteTasks);
+app.post('/api/standalone-tasks/complete', requireAuth, standaloneTaskController.completeTask);
+
+// Reports & History & Carry-Over Core
+app.get('/api/reports/history', requireAuth, reportController.getReportHistory);
+app.get('/api/reports/detail', requireAuth, reportController.getReportDetail);
+app.get('/api/reports/candidate-tasks', requireAuth, reportController.getCandidateTasks);
+app.post('/api/reports/save', requireAuth, reportController.saveReport);
+app.post('/api/reports/carry-over', requireAuth, reportController.carryOverNextWeek);
+
+// Report Comments
+app.get('/api/reports/comments', requireAuth, enterpriseController.getReportComments);
+app.post('/api/reports/comments', requireAuth, enterpriseController.addReportComment);
+app.delete('/api/reports/comments/:id', requireAuth, enterpriseController.deleteReportComment);
+
+// Consolidated Office Reports (Nghị định 30)
+app.get('/api/reports/consolidated/detail', requireAuth, reportController.getConsolidatedReportDetail);
+app.post('/api/reports/consolidated/save', requireAuth, reportController.saveConsolidatedReport);
+app.post('/api/generate-word-consolidated', requireAuth, reportController.generateConsolidatedWord);
+
+// Monthly Office Reports (Báo Cáo Tháng - Độc lập 100%)
+app.get('/api/reports/monthly/detail', requireAuth, reportController.getMonthlyReportDetail);
+app.get('/api/reports/monthly/history', requireAuth, reportController.getMonthlyReportHistory);
+app.post('/api/reports/monthly/save', requireAuth, reportController.saveMonthlyReport);
+app.post('/api/reports/monthly/auto-aggregate', requireAuth, reportController.autoAggregateMonthlyReport);
+app.post('/api/generate-word-monthly', requireAuth, reportController.generateMonthlyWord);
+
+// Report Sharing & Permissions
+app.post('/api/reports/share', requireAuth, reportController.shareReport);
+app.get('/api/reports/shares', requireAuth, reportController.getReportShares);
+app.delete('/api/reports/shares/:id', requireAuth, reportController.revokeReportShare);
+
+// Notifications System & External Channels
+app.get('/api/notifications', requireAuth, reportController.getNotifications);
+app.post('/api/notifications/mark-read', requireAuth, reportController.markNotificationRead);
+app.post('/api/notifications/send-external', requireAuth, enterpriseController.sendExternalNotification);
+
+// Digital Signature & Approval Workflow
+app.post('/api/user/signature-pin', requireAuth, reportController.updateSignatureAndPin);
+app.post('/api/reports/submit-approval', requireAuth, reportController.submitReportForApproval);
+app.get('/api/reports/pending-approval', requireAuth, reportController.getPendingReports);
+app.post('/api/reports/sign', requireAuth, signLimiter, reportController.signReportWithPin);
+app.post('/api/reports/reject', requireAuth, reportController.rejectReport);
+app.post('/api/reports/reopen', requireAuth, requireRole('ADMIN'), reportController.reopenReport);
+app.get('/api/reports/signatures', requireAuth, reportController.getReportSignatures);
+app.post('/api/reports/finalize', requireAuth, reportController.finalizeReport);
+
+// AI Assistant (Gemini Proxy)
+app.get('/api/ai/status', requireAuth, aiController.getAiStatus);
+app.post('/api/ai/polish-tasks', requireAuth, aiLimiter, aiController.aiPolishTasks);
+app.post('/api/ai/summarize-report', requireAuth, aiLimiter, aiController.aiSummarizeReport);
+app.post('/api/ai/extract-tasks', requireAuth, aiLimiter, aiController.aiExtractTasks);
+app.post('/api/ai/check-duplicates', requireAuth, aiLimiter, aiController.aiCheckDuplicates);
+
+// Sync & Export Endpoints
+app.get('/api/sync', requireAuth, reportController.syncData);
+app.post('/api/sync', requireAuth, reportController.syncData);
+app.post('/api/generate-word', requireAuth, reportController.generateWord);
+app.post('/api/generate-pdf', requireAuth, reportController.generatePdf);
 
 export default app;
