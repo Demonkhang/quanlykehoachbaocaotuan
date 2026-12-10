@@ -34,13 +34,15 @@ interface HeaderProps {
 
 const ROUTE_TITLES: Record<AppRouteKey, { title: string; subtitle: string }> = {
   dashboard: { title: 'Tổng quan Công việc', subtitle: 'Bảng điều khiển chỉ số KPI & tiến độ tuần' },
+  workflow: { title: 'Điều hành 4 Bộ phận', subtitle: 'Phân quyền 3 cấp, cây 3 tầng, cảnh báo đa tầng & giao ban' },
   editor: { title: 'Soạn thảo Báo cáo Tuần', subtitle: 'Biên tập Bảng I, Bảng II & chuẩn Nghị định 30' },
   approvals: { title: 'Chờ duyệt & Gia hạn', subtitle: 'Ký số báo cáo tuần & duyệt đề xuất gia hạn' },
   tasks: { title: 'Kho & Cây Nhiệm vụ', subtitle: 'Điều hành giao việc phân cấp theo đơn vị' },
   planner: { title: 'Kanban Lập kế hoạch Tuần', subtitle: 'Kéo thả luân chuyển nhiệm vụ sang tuần mới' },
   monthly: { title: 'Báo cáo Tháng (Mẫu 1365/VP)', subtitle: 'Tổng hợp số liệu văn bản & kết quả theo tháng' },
   admin: { title: 'Quản trị Hệ thống', subtitle: 'Quản lý tài khoản, phòng ban & phân cấp vai trò' },
-  settings: { title: 'Cài đặt & Chữ ký số', subtitle: 'Hồ sơ cá nhân, chữ ký PIN 6 số & cấu hình đơn vị' }
+  settings: { title: 'Cài đặt & Chữ ký số', subtitle: 'Hồ sơ cá nhân, chữ ký PIN 6 số & cấu hình đơn vị' },
+  guide: { title: 'Hướng dẫn Sử dụng', subtitle: 'Tài liệu quy trình & thao tác nhanh cho người mới' }
 };
 
 export const Header: React.FC<HeaderProps> = ({

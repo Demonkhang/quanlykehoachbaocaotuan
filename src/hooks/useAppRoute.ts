@@ -2,17 +2,20 @@ import { useState, useEffect, useCallback } from 'react';
 
 export type AppRouteKey =
   | 'dashboard'
+  | 'workflow'
   | 'editor'
   | 'approvals'
   | 'tasks'
   | 'planner'
   | 'monthly'
   | 'admin'
-  | 'settings';
+  | 'settings'
+  | 'guide';
 
 const PATH_TO_ROUTE: Record<string, AppRouteKey> = {
   '/': 'dashboard',
   '/dashboard': 'dashboard',
+  '/workflow': 'workflow',
   '/editor': 'editor',
   '/reports/weekly': 'editor',
   '/approvals': 'approvals',
@@ -21,18 +24,21 @@ const PATH_TO_ROUTE: Record<string, AppRouteKey> = {
   '/monthly': 'monthly',
   '/reports/monthly': 'monthly',
   '/admin': 'admin',
-  '/settings': 'settings'
+  '/settings': 'settings',
+  '/guide': 'guide'
 };
 
 const ROUTE_TO_PATH: Record<AppRouteKey, string> = {
   dashboard: '/',
+  workflow: '/workflow',
   editor: '/editor',
   approvals: '/approvals',
   tasks: '/tasks',
   planner: '/planner',
   monthly: '/monthly',
   admin: '/admin',
-  settings: '/settings'
+  settings: '/settings',
+  guide: '/guide'
 };
 
 function parseRouteFromLocation(): AppRouteKey {

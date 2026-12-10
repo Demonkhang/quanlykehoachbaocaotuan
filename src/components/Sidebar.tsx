@@ -11,7 +11,8 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   X,
-  Sparkles
+  Sparkles,
+  BookOpen
 } from 'lucide-react';
 import { AppRouteKey } from '../hooks/useAppRoute';
 import { UserProfile } from './LoginModal';
@@ -72,6 +73,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     {
       title: 'Điều hành nhiệm vụ',
       items: [
+        { key: 'workflow', label: 'Điều hành 4 Bộ phận', icon: <LayoutDashboard className="w-[18px] h-[18px]" /> },
         { key: 'tasks', label: 'Kho & Cây Nhiệm vụ', icon: <GitFork className="w-[18px] h-[18px]" /> },
         { key: 'planner', label: 'Kanban Tuần', icon: <KanbanSquare className="w-[18px] h-[18px]" /> }
       ]
@@ -80,7 +82,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
       title: 'Hệ thống',
       items: [
         { key: 'admin', label: 'Quản trị hệ thống', icon: <ShieldCheck className="w-[18px] h-[18px]" />, adminOnly: true },
-        { key: 'settings', label: 'Cài đặt & Chữ ký', icon: <Settings className="w-[18px] h-[18px]" /> }
+        { key: 'settings', label: 'Cài đặt & Chữ ký', icon: <Settings className="w-[18px] h-[18px]" /> },
+        { key: 'guide', label: 'Hướng dẫn sử dụng', icon: <BookOpen className="w-[18px] h-[18px]" /> }
       ]
     }
   ];

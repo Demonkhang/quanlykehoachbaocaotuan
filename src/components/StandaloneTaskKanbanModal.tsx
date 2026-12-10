@@ -1191,7 +1191,7 @@ export const StandaloneTaskKanbanModal: React.FC<StandaloneTaskKanbanModalProps>
                   <span className="text-[11px] text-slate-500">Kéo thẻ nhiệm vụ ở kho thả trực tiếp vào các Ô dưới đây</span>
                 </div>
 
-                <div className="flex-1 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 p-1">
+                <div className="flex-1 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 p-1 auto-rows-max content-start">
                   {visibleTargetPositions.map(pos => {
                     const assignedRoleTasks = getRoleTasks(pos.key);
                     const pendingCount = getRoleTasksPendingCount(pos.key);
@@ -1204,9 +1204,9 @@ export const StandaloneTaskKanbanModal: React.FC<StandaloneTaskKanbanModalProps>
                         onDragOver={(e) => handleDragOver(e, pos.key)}
                         onDragLeave={handleDragLeave}
                         onDrop={() => handleDropOnPosition(pos.key)}
-                        className={`flex flex-col justify-between p-4 rounded-2xl border ${pos.color} ${
+                        className={`flex flex-col gap-2 p-4 rounded-2xl border ${pos.color} ${
                           isDragOver ? 'ring-2 ring-purple-500 bg-purple-950/40 scale-[1.02] shadow-xl shadow-purple-900/30' : ''
-                        } transition-all duration-200 shadow-lg relative group overflow-hidden min-h-[170px]`}
+                        } transition-all duration-200 shadow-lg relative group min-h-[170px]`}
                       >
                         {/* Header Role Card */}
                         <div>
@@ -1235,7 +1235,7 @@ export const StandaloneTaskKanbanModal: React.FC<StandaloneTaskKanbanModalProps>
 
                         {/* Staged Tasks Container (Nhóm các nhiệm vụ giao cho cấp/nhân sự này) */}
                         {assignedRoleTasks.length > 0 && (
-                          <div className="mt-3 p-2 bg-slate-950/80 border border-purple-500/40 rounded-xl space-y-2 max-h-48 overflow-y-auto shadow-inner">
+                          <div className="mt-1 p-2 bg-slate-950/80 border border-purple-500/40 rounded-xl space-y-2 max-h-36 overflow-y-auto shadow-inner">
                             <div className="flex items-center justify-between text-[10px] font-bold text-purple-300 pb-1 border-b border-purple-900/40">
                               <span className="flex items-center gap-1">
                                 <Layers className="w-3 h-3 text-purple-400" />

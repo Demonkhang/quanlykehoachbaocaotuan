@@ -7,6 +7,7 @@ import multer from 'multer';
 // Controllers & Middleware
 import * as reportController from './controllers/reportController.js';
 import * as standaloneTaskController from './controllers/standaloneTaskController.js';
+import * as taskWorkflowController from './controllers/taskWorkflowController.js';
 import * as enterpriseController from './controllers/enterpriseController.js';
 import * as aiController from './controllers/aiController.js';
 import {
@@ -191,6 +192,19 @@ app.post('/api/standalone-tasks/batch-import', requireAuth, standaloneTaskContro
 app.post('/api/standalone-tasks/bulk-stage-assignee', requireAuth, standaloneTaskController.bulkStageAssignee);
 app.post('/api/standalone-tasks/bulk-delete', requireAuth, standaloneTaskController.bulkDeleteTasks);
 app.post('/api/standalone-tasks/complete', requireAuth, standaloneTaskController.completeTask);
+
+// Unified Task Workflow (4 Bộ phận, 3 Cấp phân quyền, Cây 3 tầng, Cảnh báo đa tầng, Giao ban)
+app.get('/api/workflow/tasks', requireAuth, taskWorkflowController.getWorkflowTasks);
+app.post('/api/workflow/tasks', requireAuth, taskWorkflowController.createWorkflowTask);
+app.post('/api/workflow/tasks/:id/progress', requireAuth, taskWorkflowController.updateTaskProgress);
+app.post('/api/workflow/tasks/:id/submit-approval', requireAuth, taskWorkflowController.submitTaskForApproval);
+app.post('/api/workflow/tasks/:id/pre-approve', requireAuth, taskWorkflowController.preApproveTask);
+app.post('/api/workflow/tasks/:id/review', requireAuth, taskWorkflowController.reviewTaskOutput);
+app.post('/api/workflow/tasks/:id/reassign', requireAuth, taskWorkflowController.reassignWorkflowTask);
+app.get('/api/workflow/dashboard', requireAuth, taskWorkflowController.getLeadershipDashboard);
+app.post('/api/workflow/snapshot', requireAuth, taskWorkflowController.createWeeklySnapshot);
+app.get('/api/workflow/snapshots', requireAuth, taskWorkflowController.getWeeklySnapshots);
+app.post('/api/workflow/scan-reminders', requireAuth, taskWorkflowController.scanRemindersAndRecurring);
 
 // Reports & History & Carry-Over Core
 app.get('/api/reports/history', requireAuth, reportController.getReportHistory);

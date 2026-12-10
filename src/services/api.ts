@@ -1931,3 +1931,87 @@ export async function aiCheckDuplicatesApi(tasks: any[]) {
   }
 }
 
+/* ==========================================================================
+   UNIFIED TASK WORKFLOW API (4 BỘ PHẬN, 3 CẤP, CẢNH BÁO ĐA TẦNG, GIAO BAN)
+   ========================================================================== */
+
+export async function fetchWorkflowTasksApi(filters?: Record<string, string>) {
+  const qs = filters ? new URLSearchParams(filters).toString() : '';
+  const res = await authFetch(`/api/workflow/tasks${qs ? `?${qs}` : ''}`);
+  return await res.json();
+}
+
+export async function createWorkflowTaskApi(payload: any) {
+  const res = await authFetch('/api/workflow/tasks', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  return await res.json();
+}
+
+export async function updateWorkflowTaskProgressApi(taskId: string, payload: any) {
+  const res = await authFetch(`/api/workflow/tasks/${taskId}/progress`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  return await res.json();
+}
+
+export async function submitWorkflowTaskApprovalApi(taskId: string, payload: any) {
+  const res = await authFetch(`/api/workflow/tasks/${taskId}/submit-approval`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  return await res.json();
+}
+
+export async function preApproveWorkflowTaskApi(taskId: string, review_note?: string) {
+  const res = await authFetch(`/api/workflow/tasks/${taskId}/pre-approve`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ review_note })
+  });
+  return await res.json();
+}
+
+export async function reviewWorkflowTaskApi(taskId: string, payload: { action: 'APPROVE' | 'RETURN'; score?: number; rating?: string; review_note?: string }) {
+  const res = await authFetch(`/api/workflow/tasks/${taskId}/review`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  return await res.json();
+}
+
+export async function reassignWorkflowTaskApi(taskId: string, payload: any) {
+  const res = await authFetch(`/api/workflow/tasks/${taskId}/reassign`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  return await res.json();
+}
+
+export async function fetchLeadershipDashboardApi() {
+  const res = await authFetch('/api/workflow/dashboard');
+  return await res.json();
+}
+
+export async function createWeeklySnapshotApi() {
+  const res = await authFetch('/api/workflow/snapshot', { method: 'POST' });
+  return await res.json();
+}
+
+export async function fetchWeeklySnapshotsApi() {
+  const res = await authFetch('/api/workflow/snapshots');
+  return await res.json();
+}
+
+export async function scanRemindersAndRecurringApi() {
+  const res = await authFetch('/api/workflow/scan-reminders', { method: 'POST' });
+  return await res.json();
+}
+

@@ -142,8 +142,8 @@ export const BASE_TABLES_DDL = [
     current_assignee_id TEXT,
     current_assigner_id TEXT,
     target_position_level TEXT,
-    priority TEXT DEFAULT 'THUONG',
-    status TEXT DEFAULT 'KHO_VIEC',
+    priority TEXT DEFAULT 'THUONG_XUYEN',
+    status TEXT DEFAULT 'MOI_GIAO',
     due_date TEXT,
     assigned_week INTEGER,
     assigned_year INTEGER,
@@ -154,8 +154,59 @@ export const BASE_TABLES_DDL = [
     is_pool_hidden INTEGER DEFAULT 0,
     completed_at TEXT,
     version INTEGER DEFAULT 1,
+    department_id TEXT DEFAULT 'dept_hc_tc',
+    task_group TEXT DEFAULT 'TRONG_TAM',
+    urgency_sublevel TEXT DEFAULT 'UU_TIEN_CAP_BACH',
+    parent_task_id TEXT,
+    tree_level INTEGER DEFAULT 1,
+    source_type TEXT DEFAULT 'KE_HOACH',
+    incoming_number TEXT DEFAULT '',
+    doc_symbol TEXT DEFAULT '',
+    doc_summary TEXT DEFAULT '',
+    directive_note TEXT DEFAULT '',
+    meeting_source TEXT DEFAULT '',
+    deadline_type TEXT DEFAULT 'CO_DINH',
+    recurrence_rule TEXT DEFAULT '',
+    deadline_note TEXT DEFAULT '',
+    last_recurred_at TEXT DEFAULT '',
+    progress_percent INTEGER DEFAULT 0,
+    milestone_stage TEXT DEFAULT 'Mới giao',
+    blocker_note TEXT DEFAULT '',
+    overdue_explanation TEXT DEFAULT '',
+    committed_due_date TEXT DEFAULT '',
+    is_escalated INTEGER DEFAULT 0,
+    output_doc_number TEXT DEFAULT '',
+    output_doc_date TEXT DEFAULT '',
+    pre_approved_by TEXT DEFAULT '',
+    pre_approved_at TEXT DEFAULT '',
+    approved_by TEXT DEFAULT '',
+    score INTEGER,
+    rating TEXT DEFAULT '',
+    review_note TEXT DEFAULT '',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  )`,
+  `CREATE TABLE IF NOT EXISTS task_progress_logs (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES standalone_tasks(id) ON DELETE CASCADE,
+    actor_id TEXT NOT NULL,
+    actor_name TEXT DEFAULT '',
+    old_status TEXT DEFAULT '',
+    new_status TEXT DEFAULT '',
+    progress_percent INTEGER DEFAULT 0,
+    milestone_stage TEXT DEFAULT '',
+    note TEXT DEFAULT '',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  )`,
+  `CREATE TABLE IF NOT EXISTS weekly_snapshots (
+    id TEXT PRIMARY KEY,
+    week_number INTEGER NOT NULL,
+    year INTEGER NOT NULL,
+    snapshot_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    created_by TEXT DEFAULT '',
+    summary_json TEXT NOT NULL,
+    tasks_json TEXT NOT NULL,
+    UNIQUE(week_number, year)
   )`,
   `CREATE TABLE IF NOT EXISTS task_assignment_history (
     id TEXT PRIMARY KEY,
@@ -256,6 +307,35 @@ export const COLUMN_MIGRATIONS = [
   { table: 'standalone_tasks', column: 'is_pool_hidden', def: 'SMALLINT DEFAULT 0' },
   { table: 'standalone_tasks', column: 'completed_at', def: 'TEXT' },
   { table: 'standalone_tasks', column: 'version', def: 'INTEGER DEFAULT 1' },
+  { table: 'standalone_tasks', column: 'department_id', def: "TEXT DEFAULT 'dept_hc_tc'" },
+  { table: 'standalone_tasks', column: 'task_group', def: "TEXT DEFAULT 'TRONG_TAM'" },
+  { table: 'standalone_tasks', column: 'urgency_sublevel', def: "TEXT DEFAULT 'UU_TIEN_CAP_BACH'" },
+  { table: 'standalone_tasks', column: 'parent_task_id', def: 'TEXT' },
+  { table: 'standalone_tasks', column: 'tree_level', def: 'INTEGER DEFAULT 1' },
+  { table: 'standalone_tasks', column: 'source_type', def: "TEXT DEFAULT 'KE_HOACH'" },
+  { table: 'standalone_tasks', column: 'incoming_number', def: "TEXT DEFAULT ''" },
+  { table: 'standalone_tasks', column: 'doc_symbol', def: "TEXT DEFAULT ''" },
+  { table: 'standalone_tasks', column: 'doc_summary', def: "TEXT DEFAULT ''" },
+  { table: 'standalone_tasks', column: 'directive_note', def: "TEXT DEFAULT ''" },
+  { table: 'standalone_tasks', column: 'meeting_source', def: "TEXT DEFAULT ''" },
+  { table: 'standalone_tasks', column: 'deadline_type', def: "TEXT DEFAULT 'CO_DINH'" },
+  { table: 'standalone_tasks', column: 'recurrence_rule', def: "TEXT DEFAULT ''" },
+  { table: 'standalone_tasks', column: 'deadline_note', def: "TEXT DEFAULT ''" },
+  { table: 'standalone_tasks', column: 'last_recurred_at', def: "TEXT DEFAULT ''" },
+  { table: 'standalone_tasks', column: 'progress_percent', def: 'INTEGER DEFAULT 0' },
+  { table: 'standalone_tasks', column: 'milestone_stage', def: "TEXT DEFAULT 'Mới giao'" },
+  { table: 'standalone_tasks', column: 'blocker_note', def: "TEXT DEFAULT ''" },
+  { table: 'standalone_tasks', column: 'overdue_explanation', def: "TEXT DEFAULT ''" },
+  { table: 'standalone_tasks', column: 'committed_due_date', def: "TEXT DEFAULT ''" },
+  { table: 'standalone_tasks', column: 'is_escalated', def: 'INTEGER DEFAULT 0' },
+  { table: 'standalone_tasks', column: 'output_doc_number', def: "TEXT DEFAULT ''" },
+  { table: 'standalone_tasks', column: 'output_doc_date', def: "TEXT DEFAULT ''" },
+  { table: 'standalone_tasks', column: 'pre_approved_by', def: "TEXT DEFAULT ''" },
+  { table: 'standalone_tasks', column: 'pre_approved_at', def: "TEXT DEFAULT ''" },
+  { table: 'standalone_tasks', column: 'approved_by', def: "TEXT DEFAULT ''" },
+  { table: 'standalone_tasks', column: 'score', def: 'INTEGER' },
+  { table: 'standalone_tasks', column: 'rating', def: "TEXT DEFAULT ''" },
+  { table: 'standalone_tasks', column: 'review_note', def: "TEXT DEFAULT ''" },
   { table: 'monthly_reports', column: 'version', def: 'INTEGER DEFAULT 1' }
 ];
 
@@ -269,6 +349,9 @@ export const SECONDARY_INDEXES_DDL = [
   `CREATE INDEX IF NOT EXISTS idx_reports_approval_status ON reports(approval_status)`,
   `CREATE INDEX IF NOT EXISTS idx_standalone_tasks_assignee_status ON standalone_tasks(current_assignee_id, status)`,
   `CREATE INDEX IF NOT EXISTS idx_standalone_tasks_due_date ON standalone_tasks(due_date)`,
+  `CREATE INDEX IF NOT EXISTS idx_standalone_tasks_dept ON standalone_tasks(department_id, task_group)`,
+  `CREATE INDEX IF NOT EXISTS idx_standalone_tasks_parent ON standalone_tasks(parent_task_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_task_progress_logs_task ON task_progress_logs(task_id, created_at)`,
   `CREATE INDEX IF NOT EXISTS idx_task_history_task_id ON task_assignment_history(task_id)`,
   `CREATE INDEX IF NOT EXISTS idx_task_extensions_task_id ON task_extensions(task_id)`,
   `CREATE INDEX IF NOT EXISTS idx_task_extensions_approver ON task_extensions(approver_id, status)`,
@@ -278,6 +361,13 @@ export const SECONDARY_INDEXES_DDL = [
   `CREATE INDEX IF NOT EXISTS idx_recurring_templates_account ON recurring_task_templates(account_id, department_id)`,
   `CREATE INDEX IF NOT EXISTS idx_report_comments_report_id ON report_comments(report_id)`,
   `CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at)`
+];
+
+export const DEFAULT_DEPARTMENTS = [
+  { id: 'dept_hc_tc', name: 'Bộ phận Hành chính - Tổ chức', code: 'HC_TC' },
+  { id: 'dept_qt_hc', name: 'Bộ phận Quản trị Hậu cần', code: 'QT_HC' },
+  { id: 'dept_cds', name: 'Chuyển đổi số', code: 'CDS' },
+  { id: 'dept_vt_lt', name: 'Văn thư Lưu trữ', code: 'VT_LT' }
 ];
 
 export const DEFAULT_SYSTEM_SETTINGS = {
@@ -332,6 +422,16 @@ export function runSqliteMigrations(sqliteDb) {
       insertSetting.run(k, String(v));
     } catch {}
   }
+
+  // Seed 4 core departments if absent
+  const insertDept = sqliteDb.prepare(
+    `INSERT OR IGNORE INTO departments (id, name, code) VALUES (?, ?, ?)`
+  );
+  for (const d of DEFAULT_DEPARTMENTS) {
+    try {
+      insertDept.run(d.id, d.name, d.code);
+    } catch {}
+  }
 }
 
 export async function runNeonMigrations(neonClient) {
@@ -355,5 +455,11 @@ export async function runNeonMigrations(neonClient) {
       [k, String(v)]
     )
   );
-  await Promise.allSettled(seedStmts);
+  const deptStmts = DEFAULT_DEPARTMENTS.map((d) =>
+    neonClient.query(
+      `INSERT INTO departments (id, name, code) VALUES ($1, $2, $3) ON CONFLICT (code) DO NOTHING`,
+      [d.id, d.name, d.code]
+    )
+  );
+  await Promise.allSettled([...seedStmts, ...deptStmts]);
 }

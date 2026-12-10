@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
 import { Toolbar } from './components/Toolbar';
@@ -10,13 +10,12 @@ import { ConfigModal } from './components/ConfigModal';
 import { LoginModal, UserProfile } from './components/LoginModal';
 import { ReportHistoryDrawer } from './components/ReportHistoryDrawer';
 import { CarryOverModal } from './components/CarryOverModal';
-import { KanbanPlannerModal, KanbanTaskItem } from './components/KanbanPlannerModal';
-import { AdminPanelModal, DepartmentItem } from './components/AdminPanelModal';
+import { KanbanTaskItem } from './components/KanbanPlannerModal';
+import { DepartmentItem } from './components/AdminPanelModal';
 import { ShareReportModal } from './components/ShareReportModal';
 import { CompletionProofModal } from './components/CompletionProofModal';
 import { TaskDetailModal } from './components/TaskDetailModal';
 import { ReportChoiceModal } from './components/ReportChoiceModal';
-import { StandaloneTaskKanbanModal } from './components/StandaloneTaskKanbanModal';
 import { UserProfileModal } from './components/UserProfileModal';
 import { HomeDashboard } from './components/HomeDashboard';
 import { DocInspectionModal, DocInspectionStatItem, ConsolidatedReportMetaItem } from './components/DocInspectionModal';
@@ -24,12 +23,18 @@ import { ConfirmModal, ConfirmModalProps } from './components/ConfirmModal';
 import { SignatureSetupModal } from './components/SignatureSetupModal';
 import { ApprovalChainModal } from './components/ApprovalChainModal';
 import { DigitalSignatureModal } from './components/DigitalSignatureModal';
-import { MonthlyReportModal } from './components/MonthlyReportModal';
 import { CommandPalette } from './components/CommandPalette';
-import { ApprovalsWorkspace } from './components/ApprovalsWorkspace';
-import { SettingsWorkspace } from './components/SettingsWorkspace';
 import { RecurringLibraryDrawer } from './components/RecurringLibraryDrawer';
-import { AiAssistantDrawer } from './components/AiAssistantDrawer';
+
+const KanbanPlannerModal = lazy(() => import('./components/KanbanPlannerModal').then(m => ({ default: m.KanbanPlannerModal })));
+const AdminPanelModal = lazy(() => import('./components/AdminPanelModal').then(m => ({ default: m.AdminPanelModal })));
+const StandaloneTaskKanbanModal = lazy(() => import('./components/StandaloneTaskKanbanModal').then(m => ({ default: m.StandaloneTaskKanbanModal })));
+const WorkflowWorkspace = lazy(() => import('./components/WorkflowWorkspace').then(m => ({ default: m.WorkflowWorkspace })));
+const GuideWorkspace = lazy(() => import('./components/GuideWorkspace').then(m => ({ default: m.GuideWorkspace })));
+const MonthlyReportModal = lazy(() => import('./components/MonthlyReportModal').then(m => ({ default: m.MonthlyReportModal })));
+const ApprovalsWorkspace = lazy(() => import('./components/ApprovalsWorkspace').then(m => ({ default: m.ApprovalsWorkspace })));
+const SettingsWorkspace = lazy(() => import('./components/SettingsWorkspace').then(m => ({ default: m.SettingsWorkspace })));
+const AiAssistantDrawer = lazy(() => import('./components/AiAssistantDrawer').then(m => ({ default: m.AiAssistantDrawer })));
 import { useToast } from './context/ToastContext';
 import { useAppRoute, AppRouteKey } from './hooks/useAppRoute';
 import { getNextIsoWeek } from './utils/weekUtils';
@@ -1449,26 +1454,45 @@ export default function App() {
         {/* MÀN HÌNH CHÍNH THEO ROUTE */}
         {activeRoute === 'approvals' ? (
           <div className="flex-1 overflow-y-auto">
-            <ApprovalsWorkspace
-              currentUser={currentUser}
-              onPendingCountChange={setPendingApprovalCount}
-              onOpenReportForReview={(report) => {
-                handleSelectReportFromHistory(report.id, report.week_number, report.year);
-                navigateRoute('editor');
-              }}
-              onOpenDigitalSign={(report) => {
-                setMetadata((prev) => ({ ...prev, report_id: report.id, tuan: report.week_number, nam: report.year }));
-                setIsDigitalSignatureOpen(true);
-              }}
-            />
+            <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Đang tải...</div>}>
+              <ApprovalsWorkspace
+                currentUser={currentUser}
+                onPendingCountChange={setPendingApprovalCount}
+                onOpenReportForReview={(report) => {
+                  handleSelectReportFromHistory(report.id, report.week_number, report.year);
+                  navigateRoute('editor');
+                }}
+                onOpenDigitalSign={(report) => {
+                  setMetadata((prev) => ({ ...prev, report_id: report.id, tuan: report.week_number, nam: report.year }));
+                  setIsDigitalSignatureOpen(true);
+                }}
+              />
+            </Suspense>
+          </div>
+        ) : activeRoute === 'workflow' ? (
+          <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+            <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Đang tải...</div>}>
+              <WorkflowWorkspace
+                currentUser={currentUser}
+                departments={departments}
+              />
+            </Suspense>
+          </div>
+        ) : activeRoute === 'guide' ? (
+          <div className="flex-1 overflow-y-auto">
+            <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Đang tải hướng dẫn...</div>}>
+              <GuideWorkspace onNavigate={navigateRoute} />
+            </Suspense>
           </div>
         ) : activeRoute === 'settings' ? (
           <div className="flex-1 overflow-y-auto">
-            <SettingsWorkspace
-              currentUser={currentUser}
-              onOpenProfileModal={() => setIsUserProfileOpen(true)}
-              onOpenSignatureSetup={() => setIsSignatureSetupOpen(true)}
-            />
+            <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Đang tải...</div>}>
+              <SettingsWorkspace
+                currentUser={currentUser}
+                onOpenProfileModal={() => setIsUserProfileOpen(true)}
+                onOpenSignatureSetup={() => setIsSignatureSetupOpen(true)}
+              />
+            </Suspense>
           </div>
         ) : activeRoute === 'dashboard' ? (
           <div className="flex-1 overflow-y-auto">
@@ -1742,6 +1766,7 @@ export default function App() {
         onOpenRecurringLibrary={() => setIsRecurringLibraryOpen(true)}
       />
 
+      <Suspense fallback={null}>
       {/* DRAWER TRỢ LÝ AI GEMINI */}
       <AiAssistantDrawer
         isOpen={isAiDrawerOpen}
@@ -2134,6 +2159,7 @@ export default function App() {
         currentUser={currentUser}
         defaultYear={metadata.nam}
       />
+      </Suspense>
     </div>
   );
 }

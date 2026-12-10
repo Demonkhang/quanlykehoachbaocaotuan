@@ -3,6 +3,31 @@ import os from 'os';
 import { createServer as createViteServer } from 'vite';
 import express from 'express';
 import app from './server/src/app.js';
+import { scanRemindersAndRecurring, createWeeklySnapshot } from './server/src/controllers/taskWorkflowController.js';
+
+function startInProcessScheduler() {
+  let lastTriggerKey = '';
+  setInterval(async () => {
+    const now = new Date();
+    const hh = String(now.getHours()).padStart(2, '0');
+    const mm = String(now.getMinutes()).padStart(2, '0');
+    const timeStr = `${hh}:${mm}`;
+    const dayKey = `${now.toISOString().slice(0, 10)}_${timeStr}`;
+    if (dayKey === lastTriggerKey) return;
+
+    if (timeStr === '08:00' || timeStr === '08:30' || timeStr === '14:00') {
+      lastTriggerKey = dayKey;
+      try {
+        await scanRemindersAndRecurring({ user: { id: 'SYSTEM' } } as any, { json: () => {}, status: () => ({ json: () => {} }) } as any);
+      } catch {}
+    } else if (now.getDay() === 5 && timeStr === '16:30') {
+      lastTriggerKey = dayKey;
+      try {
+        await createWeeklySnapshot({ user: { id: 'SYSTEM' } } as any, { json: () => {}, status: () => ({ json: () => {} }) } as any);
+      } catch {}
+    }
+  }, 60 * 1000);
+}
 
 function getLocalIpAddresses() {
   const interfaces = os.networkInterfaces();
@@ -53,6 +78,7 @@ async function startServer() {
       console.log(`- Mạng LAN (IP hiện tại): http://${ips[0]}:${PORT}`);
     }
     console.log(`==========================================================\n`);
+    startInProcessScheduler();
   });
 
   server.on('error', (err: any) => {

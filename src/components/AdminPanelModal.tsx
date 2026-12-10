@@ -40,6 +40,8 @@ interface AdminPanelModalProps {
 export const POSITION_LABELS: Record<string, { label: string; badge: string }> = {
   GIAM_DOC: { label: '[1] Giám Đốc', badge: 'bg-purple-100 text-purple-900 border-purple-300' },
   PHO_GIAM_DOC: { label: '[2] Phó Giám Đốc', badge: 'bg-blue-100 text-blue-900 border-blue-300' },
+  CHANH_VAN_PHONG: { label: '[3] Chánh Văn Phòng', badge: 'bg-cyan-100 text-cyan-900 border-cyan-300' },
+  PHO_CHANH_VAN_PHONG: { label: '[4] Phó Chánh VP', badge: 'bg-emerald-100 text-emerald-900 border-emerald-300' },
   TRUONG_PHONG: { label: '[3] Trưởng Phòng', badge: 'bg-cyan-100 text-cyan-900 border-cyan-300' },
   PHO_PHONG: { label: '[4] Phó Phòng', badge: 'bg-emerald-100 text-emerald-900 border-emerald-300' },
   TO_TRUONG: { label: '[5] Tổ Trưởng', badge: 'bg-amber-100 text-amber-900 border-amber-300' },
@@ -408,13 +410,13 @@ export function AdminPanelModal({ isOpen, onClose, departments, onRefreshData }:
         </div>
 
         {/* NAVIGATION TABS */}
-        <div className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 px-6 flex gap-2 shrink-0 overflow-x-auto">
+        <div className="border-b border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 px-6 flex gap-2 shrink-0 overflow-x-auto">
           <button
             onClick={() => setActiveTab('accounts')}
-            className={`py-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition-colors cursor-pointer ${
+            className={`py-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
               activeTab === 'accounts'
-                ? 'border-[#005dac] text-[#005dac] bg-white'
-                : 'border-transparent text-slate-600 hover:text-slate-900'
+                ? 'border-[#005dac] text-[#005dac] dark:text-blue-400 dark:border-blue-400 bg-white dark:bg-slate-900'
+                : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
             <Users className="w-4 h-4" />
@@ -423,10 +425,10 @@ export function AdminPanelModal({ isOpen, onClose, departments, onRefreshData }:
 
           <button
             onClick={() => setActiveTab('departments')}
-            className={`py-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition-colors cursor-pointer ${
+            className={`py-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
               activeTab === 'departments'
-                ? 'border-[#005dac] text-[#005dac] bg-white'
-                : 'border-transparent text-slate-600 hover:text-slate-900'
+                ? 'border-[#005dac] text-[#005dac] dark:text-blue-400 dark:border-blue-400 bg-white dark:bg-slate-900'
+                : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
             <Building2 className="w-4 h-4" />
@@ -435,10 +437,10 @@ export function AdminPanelModal({ isOpen, onClose, departments, onRefreshData }:
 
           <button
             onClick={() => setActiveTab('roles')}
-            className={`py-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition-colors cursor-pointer ${
+            className={`py-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
               activeTab === 'roles'
-                ? 'border-[#005dac] text-[#005dac] bg-white'
-                : 'border-transparent text-slate-600 hover:text-slate-900'
+                ? 'border-[#005dac] text-[#005dac] dark:text-blue-400 dark:border-blue-400 bg-white dark:bg-slate-900'
+                : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
             <Sliders className="w-4 h-4" />
@@ -635,17 +637,17 @@ export function AdminPanelModal({ isOpen, onClose, departments, onRefreshData }:
                   <span>Danh sách tài khoản hệ thống ({accounts.length})</span>
                   <span className="text-[11px] text-slate-500 font-normal">Hiển thị cấp bậc &amp; phạm vi giao việc</span>
                 </h4>
-                <div className="border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
-                  <table className="w-full text-left text-xs">
+                <div className="border border-slate-200 rounded-xl overflow-x-auto shadow-2xs">
+                  <table className="w-full text-left text-xs min-w-[760px]">
                     <thead className="bg-slate-100 text-slate-700 font-bold border-b border-slate-200">
                       <tr>
-                        <th className="p-2.5">Cán bộ</th>
-                        <th className="p-2.5">Tên đăng nhập</th>
-                        <th className="p-2.5 text-center">Trạng thái</th>
-                        <th className="p-2.5">Phòng / Ban</th>
-                        <th className="p-2.5">Cấp Bậc Phân Cấp</th>
-                        <th className="p-2.5">Vai trò ST</th>
-                        <th className="p-2.5 text-right">Thao tác</th>
+                        <th className="p-2.5 whitespace-nowrap">Cán bộ</th>
+                        <th className="p-2.5 whitespace-nowrap">Tên đăng nhập</th>
+                        <th className="p-2.5 text-center whitespace-nowrap">Trạng thái</th>
+                        <th className="p-2.5 whitespace-nowrap">Phòng / Ban</th>
+                        <th className="p-2.5 whitespace-nowrap">Cấp Bậc Phân Cấp</th>
+                        <th className="p-2.5 whitespace-nowrap">Vai trò ST</th>
+                        <th className="p-2.5 text-right whitespace-nowrap">Thao tác</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200 bg-white">
@@ -655,32 +657,32 @@ export function AdminPanelModal({ isOpen, onClose, departments, onRefreshData }:
 
                         return (
                           <tr key={acc.id} className={`transition-colors ${isEditingThis ? 'bg-amber-50/70' : 'hover:bg-slate-50'}`}>
-                            <td className="p-2.5 font-bold text-slate-900">{acc.full_name}</td>
-                            <td className="p-2.5 font-mono text-slate-600 font-medium">{acc.username}</td>
-                            <td className="p-2.5 text-center">
+                            <td className="p-2.5 font-bold text-slate-900 whitespace-nowrap">{acc.full_name}</td>
+                            <td className="p-2.5 font-mono text-slate-600 font-medium whitespace-nowrap">{acc.username}</td>
+                            <td className="p-2.5 text-center whitespace-nowrap">
                               {acc.is_active === 1 ? (
-                                <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 font-extrabold rounded text-[10px] border border-emerald-300">
+                                <span className="inline-flex items-center gap-1 whitespace-nowrap px-2.5 py-0.5 bg-emerald-100 text-emerald-800 font-extrabold rounded text-[10px] border border-emerald-300">
                                   🟢 Hoạt động
                                 </span>
                               ) : (
-                                <span className="px-2 py-0.5 bg-rose-100 text-rose-800 font-extrabold rounded text-[10px] border border-rose-300">
+                                <span className="inline-flex items-center gap-1 whitespace-nowrap px-2.5 py-0.5 bg-rose-100 text-rose-800 font-extrabold rounded text-[10px] border border-rose-300">
                                   🔴 Đã khóa
                                 </span>
                               )}
                             </td>
-                            <td className="p-2.5">
-                              <span className="px-2 py-0.5 bg-blue-50 text-[#005dac] font-bold rounded text-[10px]">
+                            <td className="p-2.5 whitespace-nowrap">
+                              <span className="inline-block whitespace-nowrap px-2 py-0.5 bg-blue-50 text-[#005dac] font-bold rounded text-[10px]">
                                 [{acc.department_code}] {acc.department_name}
                               </span>
                             </td>
-                            <td className="p-2.5">
-                              <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${posInfo.badge}`}>
+                            <td className="p-2.5 whitespace-nowrap">
+                              <span className={`inline-block whitespace-nowrap px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${posInfo.badge}`}>
                                 {posInfo.label}
                               </span>
                             </td>
-                            <td className="p-2.5">
+                            <td className="p-2.5 whitespace-nowrap">
                               <span
-                                className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                className={`inline-block whitespace-nowrap px-2 py-0.5 rounded text-[10px] font-bold ${
                                   acc.role === 'ADMIN'
                                     ? 'bg-amber-100 text-amber-900'
                                     : acc.role === 'LEADER'
