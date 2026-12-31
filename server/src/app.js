@@ -192,10 +192,16 @@ app.post('/api/standalone-tasks/batch-import', requireAuth, standaloneTaskContro
 app.post('/api/standalone-tasks/bulk-stage-assignee', requireAuth, standaloneTaskController.bulkStageAssignee);
 app.post('/api/standalone-tasks/bulk-delete', requireAuth, standaloneTaskController.bulkDeleteTasks);
 app.post('/api/standalone-tasks/complete', requireAuth, standaloneTaskController.completeTask);
+app.post('/api/standalone-tasks/:id/source-doc', requireAuth, standaloneTaskController.attachSourceDoc);
 
 // Unified Task Workflow (4 Bộ phận, 3 Cấp phân quyền, Cây 3 tầng, Cảnh báo đa tầng, Giao ban)
 app.get('/api/workflow/tasks', requireAuth, taskWorkflowController.getWorkflowTasks);
 app.post('/api/workflow/tasks', requireAuth, taskWorkflowController.createWorkflowTask);
+app.post('/api/workflow/tasks/batch', requireAuth, taskWorkflowController.batchCreateWorkflowTasks);
+app.put('/api/workflow/tasks/:id', requireAuth, taskWorkflowController.updateWorkflowTask);
+app.delete('/api/workflow/tasks/:id', requireAuth, taskWorkflowController.deleteWorkflowTask);
+app.post('/api/workflow/tasks/:id/clone', requireAuth, taskWorkflowController.cloneWorkflowTask);
+app.post('/api/workflow/tasks/:id/sync-report', requireAuth, taskWorkflowController.syncTaskToWeeklyReport);
 app.post('/api/workflow/tasks/:id/progress', requireAuth, taskWorkflowController.updateTaskProgress);
 app.post('/api/workflow/tasks/:id/submit-approval', requireAuth, taskWorkflowController.submitTaskForApproval);
 app.post('/api/workflow/tasks/:id/pre-approve', requireAuth, taskWorkflowController.preApproveTask);
@@ -205,6 +211,8 @@ app.get('/api/workflow/dashboard', requireAuth, taskWorkflowController.getLeader
 app.post('/api/workflow/snapshot', requireAuth, taskWorkflowController.createWeeklySnapshot);
 app.get('/api/workflow/snapshots', requireAuth, taskWorkflowController.getWeeklySnapshots);
 app.post('/api/workflow/scan-reminders', requireAuth, taskWorkflowController.scanRemindersAndRecurring);
+app.get('/api/workflow/members/:accountId/notifications', requireAuth, taskWorkflowController.getMemberNotifications);
+app.get('/api/workflow/preview-docx', requireAuth, taskWorkflowController.previewDocxFile);
 
 // Reports & History & Carry-Over Core
 app.get('/api/reports/history', requireAuth, reportController.getReportHistory);
@@ -249,13 +257,6 @@ app.post('/api/reports/reject', requireAuth, reportController.rejectReport);
 app.post('/api/reports/reopen', requireAuth, requireRole('ADMIN'), reportController.reopenReport);
 app.get('/api/reports/signatures', requireAuth, reportController.getReportSignatures);
 app.post('/api/reports/finalize', requireAuth, reportController.finalizeReport);
-
-// AI Assistant (Gemini Proxy)
-app.get('/api/ai/status', requireAuth, aiController.getAiStatus);
-app.post('/api/ai/polish-tasks', requireAuth, aiLimiter, aiController.aiPolishTasks);
-app.post('/api/ai/summarize-report', requireAuth, aiLimiter, aiController.aiSummarizeReport);
-app.post('/api/ai/extract-tasks', requireAuth, aiLimiter, aiController.aiExtractTasks);
-app.post('/api/ai/check-duplicates', requireAuth, aiLimiter, aiController.aiCheckDuplicates);
 
 // Sync & Export Endpoints
 app.get('/api/sync', requireAuth, reportController.syncData);

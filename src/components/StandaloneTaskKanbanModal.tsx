@@ -3,10 +3,12 @@ import {
   X, Plus, ShieldAlert, Clock, CheckCircle2, AlertCircle, Calendar,
   User, Send, CornerDownRight, FileText, ChevronRight, Sparkles, Filter,
   ArrowRight, Award, Upload, Check, MessageSquare, Trash2, Rocket, Eye,
-  Layers, ChevronDown, Sliders, Users, FileSpreadsheet, Search, CheckSquare, Square, Trash, UserCheck, GitFork
+  Layers, ChevronDown, Sliders, Users, FileSpreadsheet, Search, CheckSquare, Square, Trash, UserCheck, GitFork,
+  Paperclip, Loader2, AlertTriangle
 } from 'lucide-react';
 import { ExcelImportModal } from './ExcelImportModal';
 import { TaskTreeViewer } from './TaskTreeViewer';
+import { FilePreviewModal, PreviewFileItem } from './FilePreviewModal';
 import {
   authFetch,
   fetchStandaloneTasks,
@@ -21,7 +23,8 @@ import {
   requestTaskExtensionApi,
   completeStandaloneTaskApi,
   deleteStandaloneTaskApi,
-  publishAssignmentPlanApi
+  publishAssignmentPlanApi,
+  attachStandaloneSourceDocApi
 } from '../services/api';
 
 interface StandaloneTaskKanbanModalProps {
@@ -54,7 +57,9 @@ export const isUserVanThu = (account: any): boolean => {
   if (!account) return false;
   return account.position_level === 'VAN_THU' ||
          account.role === 'VAN_THU' ||
-         account.username === 'vanthu';
+         account.username === 'vanthu' ||
+         account.department_id === 'dept_vt_lt' ||
+         account.team_id === 'dept_vt_lt';
 };
 
 export const StandaloneTaskKanbanModal: React.FC<StandaloneTaskKanbanModalProps> = ({
@@ -118,6 +123,12 @@ export const StandaloneTaskKanbanModal: React.FC<StandaloneTaskKanbanModalProps>
   // Drag over states
   const [dragOverZone, setDragOverZone] = useState<string | null>(null);
   const [isPublishing, setIsPublishing] = useState(false);
+
+  // Source Document States (Văn thư - Kho Nhiệm Vụ Chung)
+  const [sourceDocModalTask, setSourceDocModalTask] = useState<any | null>(null);
+  const [uploadingSourceDoc, setUploadingSourceDoc] = useState(false);
+  const [previewFiles, setPreviewFiles] = useState<PreviewFileItem[] | null>(null);
+  const [previewTitle, setPreviewTitle] = useState('');
 
   const isVanThu = isUserVanThu(currentAccount);
 
@@ -324,6 +335,53 @@ export const StandaloneTaskKanbanModal: React.FC<StandaloneTaskKanbanModalProps>
     setAssignDueDate(firstTask?.due_date || '');
     setAssignedDate(new Date().toISOString().split('T')[0]);
     setAssignModalData({ taskIds: targetIds, targetPosition: positionKey });
+  };
+
+  const handleOpenSourceDocModal = (task: any) => {
+    setSourceDocModalTask(task);
+  };
+
+  const handleUploadSourceDocFile = async (file: File) => {
+    if (!sourceDocModalTask || !file) return;
+    setUploadingSourceDoc(true);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const upRes = await authFetch('/api/upload-evidence', {
+        method: 'POST',
+        body: formData
+      });
+      const upData = await upRes.json();
+      if (!upData?.success || !upData?.url) {
+        alert(upData?.error || 'Tải lên file công văn thất bại.');
+        setUploadingSourceDoc(false);
+        return;
+      }
+
+      const attachRes = await attachStandaloneSourceDocApi(sourceDocModalTask.id, {
+        source_doc_url: upData.url,
+        source_doc_name: file.name
+      });
+
+      if (!attachRes?.success) {
+        alert(attachRes?.error || 'Lưu thông tin file công văn thất bại.');
+        setUploadingSourceDoc(false);
+        return;
+      }
+
+      const updatedTask = {
+        ...sourceDocModalTask,
+        ...(attachRes.task || {}),
+        source_doc_url: upData.url,
+        source_doc_name: file.name
+      };
+      setTasks(prev => prev.map(t => (t.id === updatedTask.id ? updatedTask : t)));
+      setSourceDocModalTask(null);
+    } catch (err: any) {
+      alert(err?.message || 'Lỗi khi tải lên file công văn.');
+    } finally {
+      setUploadingSourceDoc(false);
+    }
   };
 
   const handleConfirmAssign = async () => {
@@ -555,10 +613,10 @@ export const StandaloneTaskKanbanModal: React.FC<StandaloneTaskKanbanModalProps>
   if (!isOpen) return null;
 
   const unassignedTasks = tasks.filter(t => {
-    // 1. Hide if user clicked "Xác Nhận Giao - Ẩn Khỏi Kho" / "Dọn Dẹp Kho"
+    // 1. Ẩn nếu đã dọn dẹp / ẩn khỏi kho
     if (t.is_pool_hidden) return false;
 
-    // Check if task has staged assignees
+    // 2. Kiểm tra danh sách người được gán tạm (staging)
     let stagedAssignees: any[] = [];
     try {
       stagedAssignees = typeof t.assigned_assignees === 'string' 
@@ -568,22 +626,13 @@ export const StandaloneTaskKanbanModal: React.FC<StandaloneTaskKanbanModalProps>
       stagedAssignees = [];
     }
 
-    if (currentAccount?.role === 'ADMIN') return true;
+    // 3. Kho Nhiệm Vụ Chung CHỈ hiển thị nhiệm vụ CHƯA được giao cho người khác
+    if (t.is_dispatched === 1 || t.is_dispatched === true) return false;
+    if (t.current_assignee_id) return false;
+    if (['DANG_THUC_HIEN', 'CHO_DUYET', 'HOAN_THANH', 'DA_GIAO'].includes(t.status)) return false;
+    if (stagedAssignees.some((a: any) => a.is_dispatched === 1 || a.is_dispatched === true)) return false;
 
-    // 1. Task created by me or assigner is me
-    const isCreatedByMe = (t.created_by === currentAccount?.id || t.current_assigner_id === currentAccount?.id);
-
-    // 2. Task assigned/dispatched to me from a superior (e.g. Giám đốc -> Phó Giám đốc)
-    let isAssignedToMe = false;
-    if (currentAccount?.id) {
-      if (t.current_assignee_id === currentAccount.id) isAssignedToMe = true;
-      if (stagedAssignees.some((a: any) => a.account_id === currentAccount.id)) isAssignedToMe = true;
-    }
-
-    // 3. Unassigned pool task
-    const isUnassignedPool = (!t.target_position_level || t.status === 'KHO_VIEC' || stagedAssignees.length === 0);
-
-    return isCreatedByMe || isAssignedToMe || isUnassignedPool;
+    return true;
   });
 
   const pendingPublishTasks = tasks.filter(t => {
@@ -687,15 +736,15 @@ export const StandaloneTaskKanbanModal: React.FC<StandaloneTaskKanbanModalProps>
               </button>
             )}
 
-            {/* NÚT IMPORT EXCEL: CHỈ HIỂN THỊ DUY NHẤT VỚI ROLE VĂN THƯ */}
-            {isVanThu && (
+            {/* NÚT IMPORT EXCEL: HIỂN THỊ CHO VĂN THƯ VÀ ADMIN */}
+            {(isVanThu || currentAccount?.role === 'ADMIN') && (
               <button
                 onClick={() => setIsExcelImportOpen(true)}
                 className="flex items-center gap-2 px-3.5 py-2 bg-gradient-to-r from-teal-600 to-cyan-600 hover:from-teal-500 hover:to-cyan-500 text-white rounded-xl font-medium text-xs transition-all shadow-md cursor-pointer border border-teal-500/30"
-                title="Nhập hàng loạt nhiệm vụ từ File Excel Sổ Văn Bản Đến (Dành riêng cho vai trò Văn thư)"
+                title="Nhập hàng loạt nhiệm vụ từ File Excel Sổ Văn Bản Đến"
               >
                 <FileSpreadsheet className="w-4 h-4 text-teal-100" />
-                <span>Import Excel</span>
+                <span>Import Sổ VB Đến</span>
               </button>
             )}
 
@@ -1009,9 +1058,23 @@ export const StandaloneTaskKanbanModal: React.FC<StandaloneTaskKanbanModalProps>
 
                 <div className="flex-1 overflow-y-auto p-3 space-y-3">
                   {filteredUnassignedTasks.length === 0 ? (
-                    <div className="h-40 border-2 border-dashed border-slate-800 rounded-xl flex flex-col items-center justify-center text-xs text-slate-500 p-4 text-center">
-                      <CheckCircle2 className="w-8 h-8 text-slate-700 mb-2" />
-                      {poolSearchQuery ? 'Không tìm thấy nhiệm vụ nào khớp với từ khóa tìm kiếm' : 'Hiện không có nhiệm vụ mới trong Kho Chung. Bấm nút "+ Thêm NV Mới" ở trên để khởi tạo!'}
+                    <div className="h-44 border-2 border-dashed border-slate-800 rounded-xl flex flex-col items-center justify-center text-xs text-slate-500 p-4 text-center gap-2">
+                      <CheckCircle2 className="w-8 h-8 text-slate-700" />
+                      <span>
+                        {poolSearchQuery
+                          ? 'Không tìm thấy nhiệm vụ nào khớp với từ khóa tìm kiếm'
+                          : 'Hiện không có nhiệm vụ mới chưa giao trong Kho Chung.'}
+                      </span>
+                      {!poolSearchQuery && (isVanThu || currentAccount?.role === 'ADMIN') && (
+                        <button
+                          type="button"
+                          onClick={() => setIsExcelImportOpen(true)}
+                          className="mt-1 px-3.5 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-bold text-xs flex items-center gap-1.5 shadow cursor-pointer"
+                        >
+                          <FileSpreadsheet className="w-3.5 h-3.5" />
+                          <span>Import Excel Sổ VB Đến</span>
+                        </button>
+                      )}
                     </div>
                   ) : (
                     filteredUnassignedTasks.map(task => {
@@ -1166,6 +1229,56 @@ export const StandaloneTaskKanbanModal: React.FC<StandaloneTaskKanbanModalProps>
                               </button>
                             </div>
                           )}
+
+                          {/* SOURCE DOCUMENT SECTION (VĂN THƯ / ADMIN) */}
+                          <div className="mt-2">
+                            <div className="flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg bg-slate-950/80 border border-slate-800 text-[11px]">
+                              {task.source_doc_url ? (
+                                <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                                  <Paperclip className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                                  <span className="text-emerald-300 font-medium truncate" title={task.source_doc_name || 'Công văn đính kèm'}>
+                                    {task.source_doc_name || 'Công văn đính kèm'}
+                                  </span>
+                                </div>
+                              ) : (
+                                <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                                  <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                                  <span className="text-amber-300/90 font-medium truncate">Chưa có file công văn</span>
+                                </div>
+                              )}
+
+                              <div className="flex items-center gap-1 shrink-0">
+                                {task.source_doc_url && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setPreviewFiles([{ name: task.source_doc_name || 'Công văn đính kèm', url: task.source_doc_url }]);
+                                      setPreviewTitle(task.title);
+                                    }}
+                                    className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 text-[10px] font-semibold cursor-pointer flex items-center gap-1"
+                                    title="Xem trước file công văn"
+                                  >
+                                    <Eye className="w-3 h-3" />
+                                    <span>Xem</span>
+                                  </button>
+                                )}
+                                {(isVanThu || currentAccount?.role === 'ADMIN') && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleOpenSourceDocModal(task);
+                                    }}
+                                    className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] font-semibold cursor-pointer"
+                                    title={task.source_doc_url ? 'Thay đổi file công văn' : 'Tải lên file công văn'}
+                                  >
+                                    {task.source_doc_url ? 'Thay file' : '+ Đính kèm'}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </div>
 
                           <div className="flex items-center justify-between text-[11px] text-slate-400 pt-2 border-t border-slate-800/60 mt-2">
                             <div className="flex items-center gap-1">
@@ -1944,6 +2057,99 @@ export const StandaloneTaskKanbanModal: React.FC<StandaloneTaskKanbanModalProps>
         onImportSuccess={loadTasks}
         existingTasks={tasks}
       />
+
+      {/* MODAL ĐÍNH KÈM FILE CÔNG VĂN ĐẦU VÀO */}
+      {sourceDocModalTask && (
+        <div className="fixed inset-0 z-[360] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-lg p-6 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-amber-950 border border-amber-700/60 flex items-center justify-center shrink-0">
+                  <Paperclip className="w-4 h-4 text-amber-400" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-100">
+                    Đính kèm File Công văn đầu vào
+                  </h3>
+                  <p className="text-[11px] text-slate-400 line-clamp-1">
+                    [{sourceDocModalTask.task_code}] {sourceDocModalTask.title}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!uploadingSourceDoc) {
+                    setSourceDocModalTask(null);
+                  }
+                }}
+                className="text-slate-400 hover:text-slate-200 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <label
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault();
+                const dropped = e.dataTransfer.files?.[0];
+                if (dropped) handleUploadSourceDocFile(dropped);
+              }}
+              className="flex flex-col items-center justify-center border-2 border-dashed border-slate-700 hover:border-purple-500 rounded-2xl p-8 text-center cursor-pointer bg-slate-950/60 transition-colors"
+            >
+              {uploadingSourceDoc ? (
+                <>
+                  <Loader2 className="w-8 h-8 text-purple-400 animate-spin mb-2" />
+                  <p className="text-xs font-semibold text-purple-300">
+                    Đang tải file lên máy chủ...
+                  </p>
+                </>
+              ) : (
+                <>
+                  <Upload className="w-8 h-8 text-purple-400 mb-2" />
+                  <p className="text-xs font-bold text-slate-200">
+                    Kéo thả file Công văn vào đây hoặc bấm để chọn tệp
+                  </p>
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    Hỗ trợ PDF, Hình ảnh (PNG/JPG) hoặc Word (.docx) tối đa 15MB
+                  </p>
+                </>
+              )}
+              <input
+                type="file"
+                disabled={uploadingSourceDoc}
+                accept=".pdf,.png,.jpg,.jpeg,.webp,.docx,.doc,.txt"
+                className="hidden"
+                onChange={(e) => {
+                  const chosen = e.target.files?.[0];
+                  if (chosen) handleUploadSourceDocFile(chosen);
+                }}
+              />
+            </label>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={uploadingSourceDoc}
+                onClick={() => setSourceDocModalTask(null)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold cursor-pointer"
+              >
+                Đóng
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PREVIEW FILE CÔNG VĂN */}
+      {previewFiles && (
+        <FilePreviewModal
+          files={previewFiles}
+          taskTitle={previewTitle}
+          onClose={() => setPreviewFiles(null)}
+        />
+      )}
 
     </div>
   );

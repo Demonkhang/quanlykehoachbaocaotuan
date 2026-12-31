@@ -180,6 +180,7 @@ export const BASE_TABLES_DDL = [
     pre_approved_by TEXT DEFAULT '',
     pre_approved_at TEXT DEFAULT '',
     approved_by TEXT DEFAULT '',
+    report_approver_id TEXT DEFAULT '',
     score INTEGER,
     rating TEXT DEFAULT '',
     review_note TEXT DEFAULT '',
@@ -333,9 +334,19 @@ export const COLUMN_MIGRATIONS = [
   { table: 'standalone_tasks', column: 'pre_approved_by', def: "TEXT DEFAULT ''" },
   { table: 'standalone_tasks', column: 'pre_approved_at', def: "TEXT DEFAULT ''" },
   { table: 'standalone_tasks', column: 'approved_by', def: "TEXT DEFAULT ''" },
+  { table: 'standalone_tasks', column: 'report_approver_id', def: "TEXT DEFAULT ''" },
   { table: 'standalone_tasks', column: 'score', def: 'INTEGER' },
   { table: 'standalone_tasks', column: 'rating', def: "TEXT DEFAULT ''" },
   { table: 'standalone_tasks', column: 'review_note', def: "TEXT DEFAULT ''" },
+  { table: 'standalone_tasks', column: 'source_doc_url', def: "TEXT DEFAULT ''" },
+  { table: 'standalone_tasks', column: 'source_doc_name', def: "TEXT DEFAULT ''" },
+  { table: 'standalone_tasks', column: 'ai_analysis_json', def: "TEXT DEFAULT ''" },
+  { table: 'standalone_tasks', column: 'ai_is_mbs_related', def: 'INTEGER' },
+  { table: 'standalone_tasks', column: 'ai_suggested_dept', def: "TEXT DEFAULT ''" },
+  { table: 'standalone_tasks', column: 'ai_analyzed_at', def: "TEXT DEFAULT ''" },
+  { table: 'accounts', column: 'team_id', def: 'TEXT' },
+  { table: 'departments', column: 'parent_id', def: 'TEXT' },
+  { table: 'departments', column: 'org_level', def: "TEXT DEFAULT 'DEPARTMENT'" },
   { table: 'monthly_reports', column: 'version', def: 'INTEGER DEFAULT 1' }
 ];
 
@@ -402,6 +413,50 @@ export function runSqliteMigrations(sqliteDb) {
       }
     } catch (err) {
       console.warn(`⚠️ [DB SQLite] Migration ${m.table}.${m.column}:`, err.message);
+    }
+  }
+
+  // Rebuild legacy tables if old CHECK(...) constraints block new values
+  for (const target of [
+    { name: 'standalone_tasks', pattern: /CHECK\s*\(\s*(priority|status)\s+IN/i },
+    { name: 'accounts', pattern: /CHECK\s*\(\s*(position_level|role)\s+IN/i }
+  ]) {
+    try {
+      const tableRow = sqliteDb
+        .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?`)
+        .get(target.name);
+      if (tableRow?.sql && target.pattern.test(tableRow.sql)) {
+        const baseDdl = BASE_TABLES_DDL.find((d) =>
+          d.includes(`CREATE TABLE IF NOT EXISTS ${target.name}`)
+        );
+        if (baseDdl) {
+          const tempName = `${target.name}_new`;
+          const tempDdl = baseDdl.replace(
+            `CREATE TABLE IF NOT EXISTS ${target.name}`,
+            `CREATE TABLE ${tempName}`
+          );
+          sqliteDb.exec('PRAGMA foreign_keys = OFF;');
+          sqliteDb.exec('BEGIN IMMEDIATE;');
+          try {
+            sqliteDb.exec(tempDdl + ';');
+            const oldCols = sqliteDb.prepare(`PRAGMA table_info(${target.name});`).all().map((c) => c.name);
+            const newCols = sqliteDb.prepare(`PRAGMA table_info(${tempName});`).all().map((c) => c.name);
+            const colList = newCols.filter((c) => oldCols.includes(c)).join(', ');
+            sqliteDb.exec(`INSERT INTO ${tempName} (${colList}) SELECT ${colList} FROM ${target.name};`);
+            sqliteDb.exec(`DROP TABLE ${target.name};`);
+            sqliteDb.exec(`ALTER TABLE ${tempName} RENAME TO ${target.name};`);
+            sqliteDb.exec('COMMIT;');
+            console.log(`✅ [DB SQLite] Đã nâng cấp bảng ${target.name} (gỡ bỏ CHECK constraint cũ).`);
+          } catch (rebuildErr) {
+            try { sqliteDb.exec('ROLLBACK;'); } catch {}
+            throw rebuildErr;
+          } finally {
+            sqliteDb.exec('PRAGMA foreign_keys = ON;');
+          }
+        }
+      }
+    } catch (err) {
+      console.warn(`⚠️ [DB SQLite] Rebuild ${target.name} warning:`, err.message);
     }
   }
 

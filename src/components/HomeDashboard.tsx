@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { UserProfile } from './LoginModal';
 import { DepartmentItem, AdminAccount } from './AdminPanelModal';
+import { getUserTier, getTierBadgeLabel, getPositionLabel } from '../utils/permissions';
 import { TaskTable1, TaskTable2 } from '../utils/reportUtils';
 import { fetchStandaloneTasks, fetchDirectoryAccounts, fetchReportHistory } from '../services/api';
 import { DocumentMetaBadges, decodeHtmlEntities, parseDocumentMeta } from './DocumentMetaBadges';
@@ -134,10 +135,12 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
     status: 'IN_PROGRESS'
   });
 
-  // User role determination
+  // User role & tier determination (aligned with permission matrix)
   const userRole = currentUser?.role || 'STAFF';
-  const isManager = userRole === 'ADMIN' || userRole === 'LEADER';
+  const userTier = getUserTier(currentUser);
   const isAdmin = userRole === 'ADMIN';
+  const isTopLeader = userTier === 'LANH_DAO' || isAdmin;
+  const isManager = userTier === 'LANH_DAO' || userTier === 'PHU_TRACH' || isAdmin || userRole === 'LEADER';
 
   // Load backend data
   const loadDashboardData = async () => {
@@ -146,8 +149,8 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
       const [standaloneRes, historyRes, accountsRes] = await Promise.all([
         fetchStandaloneTasks(currentUser?.id),
         fetchReportHistory(
-          isAdmin ? undefined : currentUser?.department_id,
-          isAdmin ? undefined : currentUser?.id
+          isTopLeader ? undefined : currentUser?.department_id,
+          isTopLeader ? undefined : currentUser?.id
         ),
         isManager ? fetchDirectoryAccounts() : Promise.resolve({ accounts: [] })
       ]);
@@ -649,11 +652,9 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
                 <Sparkles className="w-3.5 h-3.5 text-amber-300" />
                 Trang Chủ Tổng Quan & Quản Lý Phân Cấp
               </span>
-              {isManager && (
-                <span className="px-2.5 py-0.5 bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 rounded-full text-[11px] font-extrabold uppercase">
-                  {isAdmin ? 'Lãnh Đạo Ban / Admin' : 'Trưởng / Phó Phòng'}
-                </span>
-              )}
+              <span className="px-2.5 py-0.5 bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 rounded-full text-[11px] font-extrabold uppercase">
+                {getTierBadgeLabel(userTier)} · {getPositionLabel(currentUser)}
+              </span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-black tracking-tight drop-shadow-sm flex items-center gap-2">
               BẢNG ĐIỀU HÀNH VÀ GIÁM SÁT HIỆU SUẤT CÔNG VIỆC
@@ -720,7 +721,7 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
                 <select
                   value={selectedDeptId}
                   onChange={(e) => handleDepartmentChange(e.target.value)}
-                  disabled={!isAdmin}
+                  disabled={!isTopLeader}
                   className="w-full pl-8 pr-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-none transition-all appearance-none cursor-pointer truncate text-slate-700 dark:text-slate-200"
                 >
                   <option value="ALL">🏢 Tất cả Phòng Ban</option>

@@ -8,6 +8,7 @@ export interface UserProfile {
   full_name: string;
   role: 'ADMIN' | 'LEADER' | 'STAFF' | 'VAN_THU';
   position_level?: string;
+  user_tier?: 'LANH_DAO' | 'PHU_TRACH' | 'CHUYEN_VIEN';
   department_id: string;
   department_name: string;
   department_code: string;

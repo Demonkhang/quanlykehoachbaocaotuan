@@ -12,10 +12,13 @@ import {
   PanelLeftOpen,
   X,
   Sparkles,
-  BookOpen
+  BookOpen,
+  Users,
+  ClipboardCheck
 } from 'lucide-react';
 import { AppRouteKey } from '../hooks/useAppRoute';
 import { UserProfile } from './LoginModal';
+import { getUserTier } from '../utils/permissions';
 
 interface SidebarProps {
   activeRoute: AppRouteKey;
@@ -26,6 +29,7 @@ interface SidebarProps {
   mobileOpen: boolean;
   onCloseMobile: () => void;
   pendingApprovalCount?: number;
+  pendingWorkflowCount?: number;
   onOpenAiAssistant?: () => void;
 }
 
@@ -46,21 +50,36 @@ export const Sidebar: React.FC<SidebarProps> = ({
   mobileOpen,
   onCloseMobile,
   pendingApprovalCount = 0,
+  pendingWorkflowCount = 0,
   onOpenAiAssistant
 }) => {
-  const isAdmin = currentUser?.role === 'ADMIN';
+  const isAdmin = String(currentUser?.role || '').toUpperCase() === 'ADMIN';
+  const tier = getUserTier(currentUser);
+  const isLeaderOrManager = tier === 'LANH_DAO' || tier === 'PHU_TRACH' || isAdmin;
+  const canSeeWorkflowApprovals = isLeaderOrManager || pendingWorkflowCount > 0;
+
+  const workflowMainLabel =
+    tier === 'LANH_DAO' || isAdmin
+      ? 'Điều hành 4 Bộ phận'
+      : tier === 'PHU_TRACH'
+      ? 'Điều hành Bộ phận'
+      : 'Công việc của tôi';
 
   const groups: { title: string; items: NavItem[] }[] = [
     {
       title: 'Bàn làm việc',
       items: [
         { key: 'dashboard', label: 'Tổng quan', icon: <LayoutDashboard className="w-[18px] h-[18px]" /> },
-        {
-          key: 'approvals',
-          label: 'Chờ duyệt & Gia hạn',
-          icon: <FileSignature className="w-[18px] h-[18px]" />,
-          badge: pendingApprovalCount
-        }
+        ...(isLeaderOrManager
+          ? [
+              {
+                key: 'approvals' as AppRouteKey,
+                label: 'Chờ duyệt & Gia hạn',
+                icon: <FileSignature className="w-[18px] h-[18px]" />,
+                badge: pendingApprovalCount
+              }
+            ]
+          : [])
       ]
     },
     {
@@ -73,7 +92,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
     {
       title: 'Điều hành nhiệm vụ',
       items: [
-        { key: 'workflow', label: 'Điều hành 4 Bộ phận', icon: <LayoutDashboard className="w-[18px] h-[18px]" /> },
+        { key: 'workflow', label: workflowMainLabel, icon: <LayoutDashboard className="w-[18px] h-[18px]" /> },
+        ...(isLeaderOrManager
+          ? [
+              {
+                key: 'team-overview' as AppRouteKey,
+                label: 'Theo dõi theo Tổ',
+                icon: <Users className="w-[18px] h-[18px]" />
+              }
+            ]
+          : []),
+        ...(canSeeWorkflowApprovals
+          ? [
+              {
+                key: 'pending-approvals' as AppRouteKey,
+                label: 'Đợi phê duyệt',
+                icon: <ClipboardCheck className="w-[18px] h-[18px]" />,
+                badge: pendingWorkflowCount
+              }
+            ]
+          : []),
         { key: 'tasks', label: 'Kho & Cây Nhiệm vụ', icon: <GitFork className="w-[18px] h-[18px]" /> },
         { key: 'planner', label: 'Kanban Tuần', icon: <KanbanSquare className="w-[18px] h-[18px]" /> }
       ]

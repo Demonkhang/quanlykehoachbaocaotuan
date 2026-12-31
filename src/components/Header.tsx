@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { UserProfile } from './LoginModal';
 import { NotificationBell } from './NotificationBell';
+import { getPositionLabel } from '../utils/permissions';
 import { useTheme } from '../context/ThemeContext';
 import { AppRouteKey } from '../hooks/useAppRoute';
 
@@ -173,7 +174,7 @@ export const Header: React.FC<HeaderProps> = ({
                   {currentUser.full_name}
                 </span>
                 <span className="text-[10px] text-slate-500 dark:text-slate-400 truncate w-full">
-                  {currentUser.role === 'ADMIN' ? 'Quản trị viên' : currentUser.department_name || currentUser.role}
+                  {getPositionLabel(currentUser)}
                 </span>
               </div>
               <ChevronDown className="w-3.5 h-3.5 text-slate-400 hidden sm:block" />

@@ -164,7 +164,7 @@ export async function requireAuth(req, res, next) {
     }
 
     const account = await db.prepare(`
-      SELECT a.id, a.username, a.full_name, a.role, a.position_level, a.department_id, a.is_active,
+      SELECT a.id, a.username, a.full_name, a.role, a.position_level, a.department_id, a.team_id, a.is_active,
              d.name as department_name, d.code as department_code
       FROM accounts a
       LEFT JOIN departments d ON a.department_id = d.id
@@ -186,6 +186,7 @@ export async function requireAuth(req, res, next) {
       role: account.role,
       position_level: account.position_level || 'CHUYEN_VIEN',
       department_id: account.department_id,
+      team_id: account.team_id || null,
       department_name: account.department_name || '',
       department_code: account.department_code || ''
     };

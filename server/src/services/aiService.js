@@ -2,6 +2,8 @@ import { GoogleGenAI } from '@google/genai';
 import dotenv from 'dotenv';
 import fs from 'fs';
 import path from 'path';
+import PizZip from 'pizzip';
+import { MBS_DEPARTMENTS, formatMbsDepartmentsForPrompt } from '../constants/mbsDepartments.js';
 
 function getResolvedApiKey() {
   if (!process.env.GEMINI_API_KEY) {
@@ -165,4 +167,144 @@ ${JSON.stringify(simplified, null, 2)}`;
   });
 
   return extractJsonBlock(response.text);
+}
+
+function getMimeTypeFromExt(ext) {
+  switch (ext) {
+    case '.pdf': return 'application/pdf';
+    case '.png': return 'image/png';
+    case '.jpg':
+    case '.jpeg': return 'image/jpeg';
+    case '.webp': return 'image/webp';
+    case '.gif': return 'image/gif';
+    default: return '';
+  }
+}
+
+function extractDocxPlainText(buf) {
+  const zip = new PizZip(buf);
+  const docEntry = zip.file('word/document.xml');
+  if (!docEntry) return '';
+  const xml = docEntry.asText();
+  const paragraphs = xml.split(/<\/w:p>/);
+  return paragraphs
+    .map((p) => {
+      const runs = [];
+      for (const m of p.matchAll(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g)) {
+        runs.push(
+          m[1]
+            .replace(/&amp;/g, '&')
+            .replace(/&lt;/g, '<')
+            .replace(/&gt;/g, '>')
+            .replace(/&quot;/g, '"')
+            .replace(/&apos;/g, "'")
+        );
+      }
+      return runs.join('').trim();
+    })
+    .filter(Boolean)
+    .join('\n')
+    .slice(0, 18000);
+}
+
+/**
+ * 5. Phân tích Công văn đính kèm: Kiểm tra mức độ liên quan MBS & đề xuất Phòng chuyên môn thụ lý
+ */
+export async function analyzeIncomingDocWithAi(task, fileBuffer, fileName = '') {
+  const ai = getAiClient();
+  const ext = path.extname(String(fileName || '')).toLowerCase();
+  const mimeType = getMimeTypeFromExt(ext);
+
+  let extractedText = '';
+  const contents = [];
+
+  if (!mimeType) {
+    if (ext === '.docx') {
+      try {
+        extractedText = extractDocxPlainText(fileBuffer);
+      } catch (err) {
+        extractedText = `(Không thể giải nén nội dung DOCX: ${err.message})`;
+      }
+    } else if (ext === '.txt' || ext === '.csv') {
+      extractedText = fileBuffer.toString('utf8').slice(0, 18000);
+    } else {
+      extractedText = `(Tệp định dạng ${ext || 'không xác định'}, chỉ phân tích dựa trên thông tin trích yếu kèm theo.)`;
+    }
+  }
+
+  const prompt = `Bạn là Trợ lý Văn thư - Tổng hợp chuyên nghiệp của Ban Quản lý các Khu liên hợp xử lý chất thải Thành phố Hồ Chí Minh (MBS).
+Hãy đọc kỹ nội dung tệp công văn đính kèm (nếu là PDF/Ảnh hãy OCR và đọc toàn bộ nội dung) kết hợp với thông tin trích yếu bên dưới, sau đó đối chiếu với chức năng, nhiệm vụ của 06 phòng chuyên môn thuộc MBS để phân tích và đề xuất hướng xử lý.
+
+=== CHỨC NĂNG, NHIỆM VỤ 06 PHÒNG CHUYÊN MÔN THUỘC MBS ===
+${formatMbsDepartmentsForPrompt()}
+
+=== THÔNG TIN NHIỆM VỤ / VĂN BẢN ĐẾN ===
+- Mã nhiệm vụ: ${task.task_code || ''}
+- Trích yếu / Tiêu đề: ${task.title || ''}
+- Mô tả / Metadata Sổ VB đến: ${task.description || ''}
+- Độ khẩn hiện tại: ${task.priority || 'THUONG'}
+- Hạn xử lý hiện tại: ${task.due_date || 'Chưa đặt'}
+- Tên tệp đính kèm: ${fileName || ''}
+${extractedText ? `\n=== NỘI DUNG TRÍCH XUẤT TỪ TỆP WORD/VĂN BẢN ===\n${extractedText}` : ''}
+
+YÊU CẦU PHÂN TÍCH:
+1. Xác định văn bản này CÓ LIÊN QUAN đến chức năng, nhiệm vụ quản lý/vận hành/đầu tư/môi trường/hành chính của MBS hay KHÔNG (ví dụ: văn bản gửi chung toàn Thành phố để biết/tham khảo không thuộc thẩm quyền MBS thì đánh dấu không liên quan hoặc lưu tham khảo).
+2. Nếu liên quan, chọn 01 phòng CHỦ TRÌ phù hợp nhất trong 6 mã: "VP", "KHTC", "QLDA", "KTMT", "GSKLH", "GSKL" (nếu không liên quan thì để "NONE"). Có thể liệt kê thêm phòng phối hợp (nếu cần).
+3. Đánh giá độ tin cậy (0-100), tóm tắt ngắn gọn nội dung cốt lõi của công văn, nêu rõ căn cứ đối chiếu theo Quyết định chức năng nhiệm vụ của phòng nào, đề xuất hướng trình Giám đốc / phân công xử lý, và trích xuất hạn xử lý (nếu trong công văn có nêu ngày cụ thể, định dạng YYYY-MM-DD, không có thì để chuỗi rỗng "").
+
+Trả về DUY NHẤT một JSON object hợp lệ (không thêm giải thích ngoài JSON):
+{
+  "is_related_to_mbs": true,
+  "relevance_level": "TRUC_TIEP",
+  "suggested_department_code": "VP",
+  "suggested_department_name": "Văn phòng",
+  "secondary_departments": [],
+  "confidence_score": 90,
+  "summary": "Tóm tắt ngắn gọn nội dung chính của công văn",
+  "reasoning": "Lý do và căn cứ đối chiếu chức năng nhiệm vụ của phòng đề xuất",
+  "suggested_action": "Đề xuất trình Giám đốc phê duyệt / giao phòng xử lý",
+  "extracted_deadline": "",
+  "suggested_priority": "THUONG"
+}`;
+
+  contents.push(prompt);
+  if (mimeType && fileBuffer) {
+    contents.push({
+      inlineData: {
+        data: fileBuffer.toString('base64'),
+        mimeType
+      }
+    });
+  }
+
+  const response = await ai.models.generateContent({
+    model: getModelName(),
+    contents
+  });
+
+  const parsed = extractJsonBlock(response.text);
+  const validCodes = new Set(MBS_DEPARTMENTS.map((d) => d.code));
+  const rawCode = String(parsed?.suggested_department_code || 'NONE').toUpperCase().trim();
+  const isRelated = Boolean(parsed?.is_related_to_mbs) && rawCode !== 'NONE';
+  const matchedDept = MBS_DEPARTMENTS.find((d) => d.code === rawCode);
+
+  return {
+    is_related_to_mbs: isRelated,
+    relevance_level: ['TRUC_TIEP', 'PHOI_HOP', 'KHONG_LIEN_QUAN'].includes(parsed?.relevance_level)
+      ? parsed.relevance_level
+      : (isRelated ? 'TRUC_TIEP' : 'KHONG_LIEN_QUAN'),
+    suggested_department_code: matchedDept ? matchedDept.code : 'NONE',
+    suggested_department_name: matchedDept ? matchedDept.name : 'Không thuộc phạm vi MBS',
+    secondary_departments: Array.isArray(parsed?.secondary_departments)
+      ? parsed.secondary_departments.filter((c) => validCodes.has(String(c).toUpperCase()))
+      : [],
+    confidence_score: Math.min(100, Math.max(0, Number(parsed?.confidence_score || 0))),
+    summary: String(parsed?.summary || '').trim(),
+    reasoning: String(parsed?.reasoning || '').trim(),
+    suggested_action: String(parsed?.suggested_action || '').trim(),
+    extracted_deadline: String(parsed?.extracted_deadline || '').trim(),
+    suggested_priority: ['THUONG', 'KHAN', 'KHAN_CAP'].includes(parsed?.suggested_priority)
+      ? parsed.suggested_priority
+      : 'THUONG'
+  };
 }

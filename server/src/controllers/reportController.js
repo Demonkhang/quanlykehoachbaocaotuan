@@ -4,6 +4,7 @@ import { createMonthlyOfficeDocx, getDefaultMonthlyReportPayload, getSampleSepte
 import { uploadBufferToCloudinary } from '../services/cloudinaryService.js';
 import { hashSecret, verifySecret, signToken, sanitizeFilenameHeader } from '../middleware/auth.js';
 import { logAudit } from '../services/auditService.js';
+import { getUserTier } from './taskWorkflowController.js';
 
 function getIsoWeeksInYearBackend(year) {
   const dec28 = new Date(Date.UTC(year, 11, 28));
@@ -68,10 +69,12 @@ export async function login(req, res) {
     }
 
     const account = await db.prepare(`
-      SELECT a.id, a.username, a.full_name, a.role, a.position_level, a.department_id, a.password,
-             a.signature_url, a.pin_code_hash, d.name as department_name, d.code as department_code
+      SELECT a.id, a.username, a.full_name, a.role, a.position_level, a.department_id, a.team_id, a.password,
+             a.signature_url, a.pin_code_hash, d.name as department_name, d.code as department_code,
+             tm.name as team_name, tm.code as team_code
       FROM accounts a
       JOIN departments d ON a.department_id = d.id
+      LEFT JOIN departments tm ON a.team_id = tm.id
       WHERE a.username = ? AND a.is_active = 1
     `).get(cleanUsername);
 
@@ -102,9 +105,13 @@ export async function login(req, res) {
       full_name: account.full_name,
       role: account.role,
       position_level: account.position_level || 'CHUYEN_VIEN',
+      user_tier: getUserTier(account),
       department_id: account.department_id,
       department_name: account.department_name,
       department_code: account.department_code,
+      team_id: account.team_id || null,
+      team_name: account.team_name || '',
+      team_code: account.team_code || '',
       has_signature: Boolean(account.signature_url),
       has_pin: Boolean(account.pin_code_hash)
     };
@@ -116,7 +123,11 @@ export async function login(req, res) {
       department_id: account.department_id
     });
 
-    const isSecure = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+    const isSecure = Boolean(
+      req.secure ||
+      req.headers['x-forwarded-proto'] === 'https' ||
+      process.env.VERCEL
+    );
     res.setHeader(
       'Set-Cookie',
       `auth_token=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${7 * 24 * 60 * 60}${isSecure ? '; Secure' : ''}`
@@ -141,10 +152,12 @@ export async function login(req, res) {
 export async function getCurrentSession(req, res) {
   try {
     const account = await db.prepare(`
-      SELECT a.id, a.username, a.full_name, a.role, a.position_level, a.department_id,
-             a.signature_url, a.pin_code_hash, d.name as department_name, d.code as department_code
+      SELECT a.id, a.username, a.full_name, a.role, a.position_level, a.department_id, a.team_id,
+             a.signature_url, a.pin_code_hash, d.name as department_name, d.code as department_code,
+             tm.name as team_name, tm.code as team_code
       FROM accounts a
       LEFT JOIN departments d ON a.department_id = d.id
+      LEFT JOIN departments tm ON a.team_id = tm.id
       WHERE a.id = ? AND a.is_active = 1
     `).get(req.user.id);
 
@@ -160,9 +173,13 @@ export async function getCurrentSession(req, res) {
         full_name: account.full_name,
         role: account.role,
         position_level: account.position_level || 'CHUYEN_VIEN',
+        user_tier: getUserTier(account),
         department_id: account.department_id,
         department_name: account.department_name || '',
         department_code: account.department_code || '',
+        team_id: account.team_id || null,
+        team_name: account.team_name || '',
+        team_code: account.team_code || '',
         has_signature: Boolean(account.signature_url),
         has_pin: Boolean(account.pin_code_hash)
       }
@@ -189,10 +206,12 @@ export async function logout(req, res) {
 export async function getDirectoryAccounts(req, res) {
   try {
     const accounts = await db.prepare(`
-      SELECT a.id, a.username, a.full_name, a.role, a.position_level, a.department_id, a.is_active,
-             d.name as department_name, d.code as department_code
+      SELECT a.id, a.username, a.full_name, a.role, a.position_level, a.department_id, a.team_id, a.is_active,
+             d.name as department_name, d.code as department_code,
+             tm.name as team_name, tm.code as team_code
       FROM accounts a
       JOIN departments d ON a.department_id = d.id
+      LEFT JOIN departments tm ON a.team_id = tm.id
       WHERE a.is_active = 1
       ORDER BY a.full_name ASC
     `).all();
@@ -207,11 +226,14 @@ export async function getDirectoryAccounts(req, res) {
  */
 export async function getDepartments(req, res) {
   try {
-    const depts = await db.prepare('SELECT * FROM departments ORDER BY code ASC').all();
+    const depts = await db.prepare('SELECT * FROM departments ORDER BY org_level ASC, code ASC').all();
     const accounts = await db.prepare(`
-      SELECT a.id, a.username, a.full_name, a.role, a.position_level, a.department_id, a.is_active, d.name as department_name, d.code as department_code
+      SELECT a.id, a.username, a.full_name, a.role, a.position_level, a.department_id, a.team_id, a.is_active,
+             d.name as department_name, d.code as department_code,
+             tm.name as team_name, tm.code as team_code
       FROM accounts a
       JOIN departments d ON a.department_id = d.id
+      LEFT JOIN departments tm ON a.team_id = tm.id
       ORDER BY a.username ASC
     `).all();
 
@@ -227,9 +249,12 @@ export async function getDepartments(req, res) {
 export async function getAccounts(req, res) {
   try {
     const accounts = await db.prepare(`
-      SELECT a.id, a.username, a.full_name, a.role, a.position_level, a.department_id, a.is_active, d.name as department_name, d.code as department_code
+      SELECT a.id, a.username, a.full_name, a.role, a.position_level, a.department_id, a.team_id, a.is_active,
+             d.name as department_name, d.code as department_code,
+             tm.name as team_name, tm.code as team_code
       FROM accounts a
       JOIN departments d ON a.department_id = d.id
+      LEFT JOIN departments tm ON a.team_id = tm.id
       ORDER BY a.username ASC
     `).all();
     return res.json({ success: true, accounts });
@@ -243,7 +268,7 @@ export async function getAccounts(req, res) {
  */
 export async function createAccount(req, res) {
   try {
-    const { username, password, full_name, department_id, role, position_level } = req.body;
+    const { username, password, full_name, department_id, team_id, role, position_level } = req.body;
 
     if (!username || !password || !full_name || !department_id) {
       return res.status(400).json({ success: false, error: 'Vui lòng điền đầy đủ thông tin tài khoản' });
@@ -257,13 +282,14 @@ export async function createAccount(req, res) {
     const newId = `acc_${username}_${Date.now()}`;
     const posLevel = position_level || 'CHUYEN_VIEN';
     const hashedPwd = hashSecret(password.trim());
+    const safeTeamId = team_id && String(team_id).trim() ? String(team_id).trim() : null;
 
     await db.prepare(`
-      INSERT INTO accounts (id, department_id, username, password, full_name, role, position_level)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(newId, department_id, username.trim(), hashedPwd, full_name.trim(), role || 'STAFF', posLevel);
+      INSERT INTO accounts (id, department_id, team_id, username, password, full_name, role, position_level)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(newId, department_id, safeTeamId, username.trim(), hashedPwd, full_name.trim(), role || 'STAFF', posLevel);
 
-    await logAudit({ req, action: 'ADMIN_CREATE_ACCOUNT', entityType: 'account', entityId: newId, details: { username, role: role || 'STAFF' } });
+    await logAudit({ req, action: 'ADMIN_CREATE_ACCOUNT', entityType: 'account', entityId: newId, details: { username, role: role || 'STAFF', team_id: safeTeamId } });
     return res.json({ success: true, message: 'Tạo tài khoản thành công!' });
   } catch (error) {
     return res.status(500).json({ success: false, error: error.message });
@@ -276,7 +302,7 @@ export async function createAccount(req, res) {
 export async function updateAccount(req, res) {
   try {
     const { id } = req.params;
-    const { username, password, full_name, department_id, role, position_level, is_active } = req.body;
+    const { username, password, full_name, department_id, team_id, role, position_level, is_active } = req.body;
 
     if (!id || !username || !full_name || !department_id) {
       return res.status(400).json({ success: false, error: 'Vui lòng điền đầy đủ thông tin tài khoản' });
@@ -289,20 +315,21 @@ export async function updateAccount(req, res) {
 
     const posLevel = position_level || 'CHUYEN_VIEN';
     const activeState = is_active !== undefined ? Number(is_active) : 1;
+    const safeTeamId = team_id && String(team_id).trim() ? String(team_id).trim() : null;
 
     if (password && password.trim()) {
       const hashedPwd = hashSecret(password.trim());
       await db.prepare(`
         UPDATE accounts
-        SET username = ?, password = ?, full_name = ?, department_id = ?, role = ?, position_level = ?, is_active = ?
+        SET username = ?, password = ?, full_name = ?, department_id = ?, team_id = ?, role = ?, position_level = ?, is_active = ?
         WHERE id = ?
-      `).run(username.trim(), hashedPwd, full_name.trim(), department_id, role || 'STAFF', posLevel, activeState, id);
+      `).run(username.trim(), hashedPwd, full_name.trim(), department_id, safeTeamId, role || 'STAFF', posLevel, activeState, id);
     } else {
       await db.prepare(`
         UPDATE accounts
-        SET username = ?, full_name = ?, department_id = ?, role = ?, position_level = ?, is_active = ?
+        SET username = ?, full_name = ?, department_id = ?, team_id = ?, role = ?, position_level = ?, is_active = ?
         WHERE id = ?
-      `).run(username.trim(), full_name.trim(), department_id, role || 'STAFF', posLevel, activeState, id);
+      `).run(username.trim(), full_name.trim(), department_id, safeTeamId, role || 'STAFF', posLevel, activeState, id);
     }
 
     await logAudit({ req, action: 'ADMIN_UPDATE_ACCOUNT', entityType: 'account', entityId: id, details: { username, role: role || 'STAFF', is_active: activeState } });
@@ -544,7 +571,7 @@ export async function deleteAccount(req, res) {
 export async function updateDepartment(req, res) {
   try {
     const { id } = req.params;
-    const { name, code } = req.body;
+    const { name, code, parent_id, org_level } = req.body;
     if (!id || !name || !code) {
       return res.status(400).json({ success: false, error: 'Thiếu thông tin phòng ban' });
     }
@@ -553,9 +580,13 @@ export async function updateDepartment(req, res) {
     if (conflict) {
       return res.status(400).json({ success: false, error: `Mã phòng "${cleanCode}" đã tồn tại!` });
     }
-    await db.prepare('UPDATE departments SET name = ?, code = ? WHERE id = ?').run(name.trim(), cleanCode, id);
-    await logAudit({ req, action: 'ADMIN_UPDATE_DEPARTMENT', entityType: 'department', entityId: id, details: { name, code: cleanCode } });
-    return res.json({ success: true, message: 'Cập nhật phòng ban thành công!' });
+    const safeLevel = org_level === 'TEAM' ? 'TEAM' : 'DEPARTMENT';
+    const safeParent = safeLevel === 'TEAM' && parent_id ? String(parent_id).trim() : null;
+    await db
+      .prepare('UPDATE departments SET name = ?, code = ?, parent_id = ?, org_level = ? WHERE id = ?')
+      .run(name.trim(), cleanCode, safeParent, safeLevel, id);
+    await logAudit({ req, action: 'ADMIN_UPDATE_DEPARTMENT', entityType: 'department', entityId: id, details: { name, code: cleanCode, org_level: safeLevel, parent_id: safeParent } });
+    return res.json({ success: true, message: 'Cập nhật phòng ban / tổ thành công!' });
   } catch (error) {
     return res.status(500).json({ success: false, error: error.message });
   }
@@ -564,9 +595,13 @@ export async function updateDepartment(req, res) {
 export async function deleteDepartment(req, res) {
   try {
     const { id } = req.params;
-    const used = await db.prepare('SELECT COUNT(*) as c FROM accounts WHERE department_id = ?').get(id);
-    if (Number(used?.c || 0) > 0) {
+    const usedAccounts = await db.prepare('SELECT COUNT(*) as c FROM accounts WHERE department_id = ?').get(id);
+    if (Number(usedAccounts?.c || 0) > 0) {
       return res.status(400).json({ success: false, error: 'Không thể xóa phòng ban đang có tài khoản trực thuộc!' });
+    }
+    const usedReports = await db.prepare('SELECT COUNT(*) as c FROM reports WHERE department_id = ?').get(id);
+    if (Number(usedReports?.c || 0) > 0) {
+      return res.status(400).json({ success: false, error: 'Không thể xóa phòng ban đang có báo cáo trực thuộc!' });
     }
     await db.prepare('DELETE FROM departments WHERE id = ?').run(id);
     await logAudit({ req, action: 'ADMIN_DELETE_DEPARTMENT', entityType: 'department', entityId: id });
@@ -609,21 +644,29 @@ export async function deleteRole(req, res) {
  */
 export async function createDepartment(req, res) {
   try {
-    const { name, code } = req.body;
+    const { name, code, parent_id, org_level } = req.body;
     if (!name || !code) {
-      return res.status(400).json({ success: false, error: 'Vui lòng nhập Tên phòng và Mã phòng' });
+      return res.status(400).json({ success: false, error: 'Vui lòng nhập Tên phòng/tổ và Mã' });
     }
 
     const cleanCode = code.toUpperCase().trim();
     const existing = await db.prepare('SELECT id FROM departments WHERE code = ?').get(cleanCode);
     if (existing) {
-      return res.status(400).json({ success: false, error: `Mã phòng ban "${cleanCode}" đã tồn tại!` });
+      return res.status(400).json({ success: false, error: `Mã "${cleanCode}" đã tồn tại!` });
     }
 
+    const safeLevel = org_level === 'TEAM' ? 'TEAM' : 'DEPARTMENT';
+    const safeParent = safeLevel === 'TEAM' && parent_id ? String(parent_id).trim() : null;
     const newId = `dept_${cleanCode.toLowerCase()}_${Date.now()}`;
-    await db.prepare('INSERT INTO departments (id, name, code) VALUES (?, ?, ?)').run(newId, name, cleanCode);
+    await db
+      .prepare('INSERT INTO departments (id, name, code, parent_id, org_level) VALUES (?, ?, ?, ?, ?)')
+      .run(newId, name.trim(), cleanCode, safeParent, safeLevel);
 
-    return res.json({ success: true, message: `Đã tạo Phòng/Ban "${name}" thành công!`, department: { id: newId, name, code: cleanCode } });
+    return res.json({
+      success: true,
+      message: `Đã tạo ${safeLevel === 'TEAM' ? 'Tổ / Bộ phận' : 'Phòng / Ban'} "${name}" thành công!`,
+      department: { id: newId, name: name.trim(), code: cleanCode, parent_id: safeParent, org_level: safeLevel }
+    });
   } catch (error) {
     return res.status(500).json({ success: false, error: error.message });
   }
@@ -1431,6 +1474,7 @@ export async function uploadEvidence(req, res) {
     return res.json({
       success: true,
       message: 'Upload file minh chứng thành công',
+      url: fileInfo.url,
       file: fileInfo
     });
   } catch (error) {

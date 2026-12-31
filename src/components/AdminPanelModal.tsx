@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Users, Building2, UserPlus, Trash2, ShieldCheck, Plus, CheckCircle2, AlertCircle, Sliders, ChevronRight, Award, User, Edit3, Lock, Unlock, FileSpreadsheet, Upload } from 'lucide-react';
 import * as XLSX from 'xlsx';
-import { fetchAdminAccounts, createAdminAccount, updateAdminAccount, toggleAdminAccountStatus, deleteAdminAccount, createAdminDepartment, fetchAdminRoles, createAdminRole, bulkImportAdminAccountsApi } from '../services/api';
+import { fetchAdminAccounts, createAdminAccount, updateAdminAccount, toggleAdminAccountStatus, deleteAdminAccount, createAdminDepartment, updateAdminDepartment, deleteAdminDepartment, fetchAdminRoles, createAdminRole, bulkImportAdminAccountsApi } from '../services/api';
+import { PERMISSION_MATRIX_ROWS } from '../utils/permissions';
 
 export interface AdminAccount {
   id: string;
@@ -12,6 +13,9 @@ export interface AdminAccount {
   department_id: string;
   department_name: string;
   department_code: string;
+  team_id?: string | null;
+  team_name?: string;
+  team_code?: string;
   is_active: number;
 }
 
@@ -19,6 +23,8 @@ export interface DepartmentItem {
   id: string;
   name: string;
   code: string;
+  parent_id?: string | null;
+  org_level?: 'DEPARTMENT' | 'TEAM' | string;
 }
 
 export interface CustomRoleItem {
@@ -62,12 +68,21 @@ export function AdminPanelModal({ isOpen, onClose, departments, onRefreshData }:
   const [newPassword, setNewPassword] = useState('123456');
   const [newFullName, setNewFullName] = useState('');
   const [newDeptId, setNewDeptId] = useState('');
+  const [newTeamId, setNewTeamId] = useState('');
   const [newRole, setNewRole] = useState<'ADMIN' | 'LEADER' | 'STAFF' | 'VAN_THU'>('STAFF');
   const [newPositionLevel, setNewPositionLevel] = useState<string>('CHUYEN_VIEN');
 
   // Form State - Department
+  const [editingDeptId, setEditingDeptId] = useState<string | null>(null);
   const [newDeptName, setNewDeptName] = useState('');
   const [newDeptCode, setNewDeptCode] = useState('');
+  const [newDeptLevel, setNewDeptLevel] = useState<'DEPARTMENT' | 'TEAM'>('DEPARTMENT');
+  const [newDeptParentId, setNewDeptParentId] = useState('');
+
+  const topDepartments = departments.filter((d) => d.org_level !== 'TEAM');
+  const teamsForSelectedDept = departments.filter(
+    (d) => d.org_level === 'TEAM' && (!d.parent_id || d.parent_id === newDeptId)
+  );
 
   // Form State - Custom Role
   const [newRoleCode, setNewRoleCode] = useState('');
@@ -114,6 +129,7 @@ export function AdminPanelModal({ isOpen, onClose, departments, onRefreshData }:
     setNewFullName(acc.full_name);
     setNewPassword(''); // Mặc định để trống trừ khi muốn đổi mật khẩu
     setNewDeptId(acc.department_id);
+    setNewTeamId(acc.team_id || '');
     setNewRole(acc.role);
     setNewPositionLevel(acc.position_level || 'CHUYEN_VIEN');
   };
@@ -123,7 +139,9 @@ export function AdminPanelModal({ isOpen, onClose, departments, onRefreshData }:
     setNewUsername('');
     setNewFullName('');
     setNewPassword('123456');
-    if (departments.length > 0) setNewDeptId(departments[0].id);
+    if (topDepartments.length > 0) setNewDeptId(topDepartments[0].id);
+    else if (departments.length > 0) setNewDeptId(departments[0].id);
+    setNewTeamId('');
     setNewRole('STAFF');
     setNewPositionLevel('CHUYEN_VIEN');
   };
@@ -144,6 +162,7 @@ export function AdminPanelModal({ isOpen, onClose, departments, onRefreshData }:
         password: newPassword,
         full_name: newFullName.trim(),
         department_id: newDeptId,
+        team_id: newTeamId || null,
         role: newRole,
         position_level: newPositionLevel
       });
@@ -153,6 +172,7 @@ export function AdminPanelModal({ isOpen, onClose, departments, onRefreshData }:
         password: newPassword,
         full_name: newFullName.trim(),
         department_id: newDeptId,
+        team_id: newTeamId || null,
         role: newRole,
         position_level: newPositionLevel
       });
@@ -217,8 +237,25 @@ export function AdminPanelModal({ isOpen, onClose, departments, onRefreshData }:
     }
   };
 
-  // Create new Department
-  const handleCreateDepartment = async (e: React.FormEvent) => {
+  // Start Editing Department
+  const handleStartEditDepartment = (dept: DepartmentItem) => {
+    setEditingDeptId(dept.id);
+    setNewDeptCode(dept.code);
+    setNewDeptName(dept.name);
+    setNewDeptLevel(dept.org_level === 'TEAM' ? 'TEAM' : 'DEPARTMENT');
+    setNewDeptParentId(dept.parent_id || '');
+  };
+
+  const handleCancelEditDepartment = () => {
+    setEditingDeptId(null);
+    setNewDeptCode('');
+    setNewDeptName('');
+    setNewDeptLevel('DEPARTMENT');
+    setNewDeptParentId('');
+  };
+
+  // Submit Department Form (Create or Update)
+  const handleSaveDepartmentSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newDeptName.trim() || !newDeptCode.trim()) {
       showMessage('error', 'Vui lòng điền Tên phòng ban và Mã đơn vị!');
@@ -226,19 +263,44 @@ export function AdminPanelModal({ isOpen, onClose, departments, onRefreshData }:
     }
 
     setIsLoading(true);
-    const res = await createAdminDepartment({
+    const payload = {
       name: newDeptName.trim(),
-      code: newDeptCode.trim()
-    });
+      code: newDeptCode.trim(),
+      org_level: newDeptLevel,
+      parent_id: newDeptLevel === 'TEAM' ? (newDeptParentId || null) : null
+    };
+    const res = editingDeptId
+      ? await updateAdminDepartment(editingDeptId, payload)
+      : await createAdminDepartment(payload);
     setIsLoading(false);
 
     if (res && res.success) {
-      showMessage('success', res.message || 'Tạo phòng ban thành công!');
-      setNewDeptName('');
-      setNewDeptCode('');
+      showMessage('success', res.message || (editingDeptId ? 'Cập nhật phòng ban thành công!' : 'Tạo phòng ban thành công!'));
+      handleCancelEditDepartment();
       onRefreshData();
     } else {
-      showMessage('error', res.error || 'Không thể tạo phòng ban');
+      showMessage('error', res.error || (editingDeptId ? 'Không thể cập nhật phòng ban' : 'Không thể tạo phòng ban'));
+    }
+  };
+
+  // Delete Department
+  const handleDeleteDepartment = async (dept: DepartmentItem) => {
+    if (!window.confirm(`Bạn có chắc chắn muốn xóa phòng ban "${dept.name}" (${dept.code})?`)) {
+      return;
+    }
+
+    setIsLoading(true);
+    const res = await deleteAdminDepartment(dept.id);
+    setIsLoading(false);
+
+    if (res && res.success) {
+      if (editingDeptId === dept.id) {
+        handleCancelEditDepartment();
+      }
+      showMessage('success', res.message || 'Đã xóa phòng ban thành công!');
+      onRefreshData();
+    } else {
+      showMessage('error', res.error || 'Không thể xóa phòng ban');
     }
   };
 
@@ -529,15 +591,34 @@ export function AdminPanelModal({ isOpen, onClose, departments, onRefreshData }:
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">Thuộc Phòng / Ban</label>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">Thuộc Phòng / Ban (Cấp 1)</label>
                     <select
                       value={newDeptId}
-                      onChange={(e) => setNewDeptId(e.target.value)}
+                      onChange={(e) => {
+                        setNewDeptId(e.target.value);
+                        setNewTeamId('');
+                      }}
                       className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-[#005dac]"
                     >
-                      {departments.map((d) => (
+                      {(topDepartments.length > 0 ? topDepartments : departments).map((d) => (
                         <option key={d.id} value={d.id}>
                           [{d.code}] {d.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">Thuộc Tổ / Bộ phận (Cấp 2)</label>
+                    <select
+                      value={newTeamId}
+                      onChange={(e) => setNewTeamId(e.target.value)}
+                      className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-[#005dac]"
+                    >
+                      <option value="">-- Ban Lãnh đạo / Chung Phòng --</option>
+                      {teamsForSelectedDept.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          [{t.code}] {t.name}
                         </option>
                       ))}
                     </select>
@@ -552,6 +633,8 @@ export function AdminPanelModal({ isOpen, onClose, departments, onRefreshData }:
                     >
                       <option value="GIAM_DOC">[1] Giám Đốc (CEO)</option>
                       <option value="PHO_GIAM_DOC">[2] Phó Giám Đốc (Vice Director)</option>
+                      <option value="CHANH_VAN_PHONG">[3] Chánh Văn Phòng</option>
+                      <option value="PHO_CHANH_VAN_PHONG">[4] Phó Chánh Văn Phòng</option>
                       <option value="TRUONG_PHONG">[3] Trưởng Phòng (Dept Head)</option>
                       <option value="PHO_PHONG">[4] Phó Phòng (Deputy Head)</option>
                       <option value="TO_TRUONG">[5] Tổ Trưởng (Team Lead)</option>
@@ -645,6 +728,7 @@ export function AdminPanelModal({ isOpen, onClose, departments, onRefreshData }:
                         <th className="p-2.5 whitespace-nowrap">Tên đăng nhập</th>
                         <th className="p-2.5 text-center whitespace-nowrap">Trạng thái</th>
                         <th className="p-2.5 whitespace-nowrap">Phòng / Ban</th>
+                        <th className="p-2.5 whitespace-nowrap">Tổ / Bộ phận</th>
                         <th className="p-2.5 whitespace-nowrap">Cấp Bậc Phân Cấp</th>
                         <th className="p-2.5 whitespace-nowrap">Vai trò ST</th>
                         <th className="p-2.5 text-right whitespace-nowrap">Thao tác</th>
@@ -674,6 +758,17 @@ export function AdminPanelModal({ isOpen, onClose, departments, onRefreshData }:
                               <span className="inline-block whitespace-nowrap px-2 py-0.5 bg-blue-50 text-[#005dac] font-bold rounded text-[10px]">
                                 [{acc.department_code}] {acc.department_name}
                               </span>
+                            </td>
+                            <td className="p-2.5 whitespace-nowrap">
+                              {acc.team_id ? (
+                                <span className="inline-block whitespace-nowrap px-2 py-0.5 bg-indigo-50 text-indigo-700 border border-indigo-200 font-bold rounded text-[10px]">
+                                  [{acc.team_code}] {acc.team_name}
+                                </span>
+                              ) : (
+                                <span className="inline-block whitespace-nowrap px-2 py-0.5 bg-slate-100 text-slate-500 font-medium rounded text-[10px]">
+                                  Chung Phòng / LĐ
+                                </span>
+                              )}
                             </td>
                             <td className="p-2.5 whitespace-nowrap">
                               <span className={`inline-block whitespace-nowrap px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${posInfo.badge}`}>
@@ -742,14 +837,55 @@ export function AdminPanelModal({ isOpen, onClose, departments, onRefreshData }:
           ) : activeTab === 'departments' ? (
             /* TAB QUẢN LÝ PHÒNG BAN */
             <div className="space-y-6">
-              {/* Form Tạo Phòng Ban mới */}
-              <form onSubmit={handleCreateDepartment} className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-4">
-                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
-                  <Building2 className="w-4 h-4 text-[#005dac]" />
-                  Tạo phòng / ban mới
-                </h4>
+              {/* Form Tạo / Chỉnh sửa Phòng Ban */}
+              <form onSubmit={handleSaveDepartmentSubmit} className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+                    <Building2 className="w-4 h-4 text-[#005dac]" />
+                    {editingDeptId ? 'Chỉnh sửa phòng / ban' : 'Tạo phòng / ban mới'}
+                  </h4>
+                  {editingDeptId && (
+                    <button
+                      type="button"
+                      onClick={handleCancelEditDepartment}
+                      className="text-xs font-semibold text-slate-600 hover:text-slate-900 px-2.5 py-1 rounded-lg hover:bg-slate-200/70 transition-colors cursor-pointer"
+                    >
+                      Hủy chỉnh sửa
+                    </button>
+                  )}
+                </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">Cấp đơn vị</label>
+                    <select
+                      value={newDeptLevel}
+                      onChange={(e) => setNewDeptLevel(e.target.value as 'DEPARTMENT' | 'TEAM')}
+                      className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-[#005dac]"
+                    >
+                      <option value="DEPARTMENT">Cấp 1: Phòng / Ban</option>
+                      <option value="TEAM">Cấp 2: Tổ / Bộ phận trực thuộc</option>
+                    </select>
+                  </div>
+
+                  {newDeptLevel === 'TEAM' && (
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">Thuộc Phòng / Ban cha</label>
+                      <select
+                        value={newDeptParentId}
+                        onChange={(e) => setNewDeptParentId(e.target.value)}
+                        className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg outline-none focus:ring-2 focus:ring-[#005dac]"
+                      >
+                        <option value="">-- Chọn Phòng / Ban cha --</option>
+                        {topDepartments.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            [{d.code}] {d.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-600 mb-1">Mã đơn vị (Code)</label>
                     <input
@@ -780,8 +916,8 @@ export function AdminPanelModal({ isOpen, onClose, departments, onRefreshData }:
                       disabled={isLoading}
                       className="w-full py-2 bg-[#005dac] hover:bg-[#004786] text-white font-bold rounded-lg text-xs flex items-center justify-center gap-1.5 shadow-sm transition-all cursor-pointer"
                     >
-                      <Plus className="w-4 h-4" />
-                      Tạo Phòng Ban
+                      {editingDeptId ? <Edit3 className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+                      {editingDeptId ? 'Cập nhật Phòng Ban' : 'Tạo Phòng Ban'}
                     </button>
                   </div>
                 </div>
@@ -798,15 +934,36 @@ export function AdminPanelModal({ isOpen, onClose, departments, onRefreshData }:
                       <tr>
                         <th className="p-2.5">Mã đơn vị</th>
                         <th className="p-2.5">Tên phòng ban</th>
-                        <th className="p-2.5 text-right">Mã định danh ID</th>
+                        <th className="p-2.5">Mã định danh ID</th>
+                        <th className="p-2.5 text-right">Thao tác</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200 bg-white">
                       {departments.map((dept) => (
-                        <tr key={dept.id} className="hover:bg-slate-50 transition-colors">
+                        <tr key={dept.id} className={`hover:bg-slate-50 transition-colors ${editingDeptId === dept.id ? 'bg-blue-50/60' : ''}`}>
                           <td className="p-2.5 font-bold font-mono text-[#005dac]">{dept.code}</td>
                           <td className="p-2.5 font-medium text-slate-900">{dept.name}</td>
-                          <td className="p-2.5 text-right font-mono text-slate-500 text-[11px]">{dept.id}</td>
+                          <td className="p-2.5 font-mono text-slate-500 text-[11px]">{dept.id}</td>
+                          <td className="p-2.5 text-right">
+                            <div className="flex items-center justify-end gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleStartEditDepartment(dept)}
+                                className="p-1 text-[#005dac] hover:text-blue-800 hover:bg-blue-50 rounded cursor-pointer transition-colors"
+                                title="Chỉnh sửa phòng ban"
+                              >
+                                <Edit3 className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteDepartment(dept)}
+                                className="p-1 text-rose-600 hover:text-rose-800 hover:bg-rose-50 rounded cursor-pointer transition-colors"
+                                title="Xóa phòng ban"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -855,6 +1012,39 @@ export function AdminPanelModal({ isOpen, onClose, departments, onRefreshData }:
                       </div>
                     );
                   })}
+                </div>
+              </div>
+
+              {/* Bảng Ma trận Phân quyền theo 3 Cấp Điều Hành */}
+              <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-2xs">
+                <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-[#005dac]" />
+                    Bảng Phân Quyền Hiển Thị Bảng Điều Khiển &amp; Chức Năng
+                  </h4>
+                  <span className="text-[11px] font-semibold text-slate-500">Đồng bộ theo Cấp Chức Danh</span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-100 text-slate-700 font-bold border-b border-slate-200">
+                      <tr>
+                        <th className="p-2.5 w-48">Phân hệ / Bảng điều khiển</th>
+                        <th className="p-2.5 text-purple-800">Cấp 1: Lãnh đạo phòng</th>
+                        <th className="p-2.5 text-blue-800">Cấp 2: Phụ trách bộ phận</th>
+                        <th className="p-2.5 text-emerald-800">Cấp 3: Chuyên viên</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {PERMISSION_MATRIX_ROWS.map((row) => (
+                        <tr key={row.feature} className="hover:bg-slate-50/80">
+                          <td className="p-2.5 font-bold text-slate-800">{row.feature}</td>
+                          <td className="p-2.5 text-slate-700">{row.cap1}</td>
+                          <td className="p-2.5 text-slate-700">{row.cap2}</td>
+                          <td className="p-2.5 text-slate-700">{row.cap3}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               </div>
 

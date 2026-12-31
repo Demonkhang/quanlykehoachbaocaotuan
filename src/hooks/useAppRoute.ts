@@ -3,6 +3,8 @@ import { useState, useEffect, useCallback } from 'react';
 export type AppRouteKey =
   | 'dashboard'
   | 'workflow'
+  | 'team-overview'
+  | 'pending-approvals'
   | 'editor'
   | 'approvals'
   | 'tasks'
@@ -16,6 +18,8 @@ const PATH_TO_ROUTE: Record<string, AppRouteKey> = {
   '/': 'dashboard',
   '/dashboard': 'dashboard',
   '/workflow': 'workflow',
+  '/team-overview': 'team-overview',
+  '/pending-approvals': 'pending-approvals',
   '/editor': 'editor',
   '/reports/weekly': 'editor',
   '/approvals': 'approvals',
@@ -31,6 +35,8 @@ const PATH_TO_ROUTE: Record<string, AppRouteKey> = {
 const ROUTE_TO_PATH: Record<AppRouteKey, string> = {
   dashboard: '/',
   workflow: '/workflow',
+  'team-overview': '/team-overview',
+  'pending-approvals': '/pending-approvals',
   editor: '/editor',
   approvals: '/approvals',
   tasks: '/tasks',

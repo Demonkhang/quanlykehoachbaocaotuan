@@ -30,20 +30,24 @@ const KanbanPlannerModal = lazy(() => import('./components/KanbanPlannerModal').
 const AdminPanelModal = lazy(() => import('./components/AdminPanelModal').then(m => ({ default: m.AdminPanelModal })));
 const StandaloneTaskKanbanModal = lazy(() => import('./components/StandaloneTaskKanbanModal').then(m => ({ default: m.StandaloneTaskKanbanModal })));
 const WorkflowWorkspace = lazy(() => import('./components/WorkflowWorkspace').then(m => ({ default: m.WorkflowWorkspace })));
+const TeamOverviewWorkspace = lazy(() => import('./components/TeamOverviewWorkspace').then(m => ({ default: m.TeamOverviewWorkspace })));
+const PendingApprovalsWorkspace = lazy(() => import('./components/PendingApprovalsWorkspace').then(m => ({ default: m.PendingApprovalsWorkspace })));
+const KanbanWorkspace = lazy(() => import('./components/KanbanWorkspace').then(m => ({ default: m.KanbanWorkspace })));
 const GuideWorkspace = lazy(() => import('./components/GuideWorkspace').then(m => ({ default: m.GuideWorkspace })));
 const MonthlyReportModal = lazy(() => import('./components/MonthlyReportModal').then(m => ({ default: m.MonthlyReportModal })));
 const ApprovalsWorkspace = lazy(() => import('./components/ApprovalsWorkspace').then(m => ({ default: m.ApprovalsWorkspace })));
 const SettingsWorkspace = lazy(() => import('./components/SettingsWorkspace').then(m => ({ default: m.SettingsWorkspace })));
-const AiAssistantDrawer = lazy(() => import('./components/AiAssistantDrawer').then(m => ({ default: m.AiAssistantDrawer })));
 import { useToast } from './context/ToastContext';
 import { useAppRoute, AppRouteKey } from './hooks/useAppRoute';
 import { getNextIsoWeek } from './utils/weekUtils';
+import { getUserTier } from './utils/permissions';
 import {
   fetchReportSignaturesApi,
   fetchDepartmentsApi,
   fetchCurrentSessionApi,
   logoutAccountApi,
   fetchPendingReportsApi,
+  fetchWorkflowTasksApi,
   reopenReportApi,
   sendExternalNotificationApi,
   exportWordReport,
@@ -184,9 +188,10 @@ export default function App() {
   });
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState<boolean>(false);
-  const [isAiDrawerOpen, setIsAiDrawerOpen] = useState<boolean>(false);
   const [isRecurringLibraryOpen, setIsRecurringLibraryOpen] = useState<boolean>(false);
   const [pendingApprovalCount, setPendingApprovalCount] = useState<number>(0);
+  const [pendingWorkflowCount, setPendingWorkflowCount] = useState<number>(0);
+  const [workflowOpenTaskId, setWorkflowOpenTaskId] = useState<string | null>(null);
   const [reportVersion, setReportVersion] = useState<number>(1);
   const [isDirty, setIsDirty] = useState<boolean>(false);
   const [isAutoSaving, setIsAutoSaving] = useState<boolean>(false);
@@ -268,10 +273,6 @@ export default function App() {
       setIsStandaloneTaskKanbanOpen(true);
       return;
     }
-    if (nextRoute === 'planner') {
-      setIsKanbanPlannerOpen(true);
-      return;
-    }
     if (nextRoute === 'admin') {
       setIsAdminOpen(true);
       return;
@@ -315,6 +316,20 @@ export default function App() {
           fetchPendingReportsApi(res.user.id).then((pRes) => {
             if (pRes && pRes.success && Array.isArray(pRes.reports)) {
               setPendingApprovalCount(pRes.reports.length);
+            }
+          });
+          fetchWorkflowTasksApi().then((wRes) => {
+            if (wRes && wRes.success && Array.isArray(wRes.tasks)) {
+              const tier = getUserTier(res.user);
+              const isAdminOrLeader = tier === 'LANH_DAO' || String(res.user.role || '').toUpperCase() === 'ADMIN';
+              const cnt = wRes.tasks.filter((t: any) => {
+                if (t.status !== 'CHO_DUYET') return false;
+                if (isAdminOrLeader) return true;
+                if (t.report_approver_id && t.report_approver_id === res.user.id) return true;
+                if (tier === 'PHU_TRACH' && t.department_id === res.user.department_id) return true;
+                return false;
+              }).length;
+              setPendingWorkflowCount(cnt);
             }
           });
         } else {
@@ -1317,7 +1332,7 @@ export default function App() {
     const anyModalOpen =
       isPreviewOpen || isLoginOpen || isAdminOpen || isMonthlyReportOpen ||
       isKanbanPlannerOpen || isStandaloneTaskKanbanOpen || isDigitalSignatureOpen ||
-      isApprovalChainOpen || isAiDrawerOpen || isCommandPaletteOpen;
+      isApprovalChainOpen || isCommandPaletteOpen;
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (activeRoute !== 'editor' || anyModalOpen) return;
@@ -1343,7 +1358,7 @@ export default function App() {
   }, [
     activeRoute, currentUser, metadata, table1, table2, reportType, docInspectionStats, consolidatedMeta,
     isPreviewOpen, isLoginOpen, isAdminOpen, isMonthlyReportOpen, isKanbanPlannerOpen,
-    isStandaloneTaskKanbanOpen, isDigitalSignatureOpen, isApprovalChainOpen, isAiDrawerOpen, isCommandPaletteOpen,
+    isStandaloneTaskKanbanOpen, isDigitalSignatureOpen, isApprovalChainOpen, isCommandPaletteOpen,
     handleUndo, handleRedo
   ]);
 
@@ -1411,7 +1426,7 @@ export default function App() {
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
         pendingApprovalCount={pendingApprovalCount}
-        onOpenAiAssistant={() => setIsAiDrawerOpen(true)}
+        pendingWorkflowCount={pendingWorkflowCount}
       />
 
       {/* CỘT NỘI DUNG CHÍNH */}
@@ -1475,6 +1490,106 @@ export default function App() {
               <WorkflowWorkspace
                 currentUser={currentUser}
                 departments={departments}
+                initialTaskId={workflowOpenTaskId}
+                onClearInitialTaskId={() => setWorkflowOpenTaskId(null)}
+                onFillWeeklyReport={(payload) => {
+                  setMetadata((prev) => ({
+                    ...prev,
+                    tuan: payload.week,
+                    nam: payload.year,
+                    don_vi: payload.departmentName || prev.don_vi
+                  }));
+                  if (payload.table1Tasks.length > 0) {
+                    setTable1((prev) => {
+                      const existingTitles = new Set(prev.map((x) => x.noi_dung));
+                      const additions = payload.table1Tasks.filter((t) => !existingTitles.has(t.noi_dung));
+                      return [...prev, ...additions];
+                    });
+                  }
+                  if (payload.table2Tasks.length > 0) {
+                    setTable2((prev) => {
+                      const existingTitles = new Set(prev.map((x) => x.noi_dung));
+                      const additions = payload.table2Tasks.filter((t) => !existingTitles.has(t.noi_dung));
+                      return [...prev, ...additions];
+                    });
+                  }
+                  setHasLoadedData(true);
+                  setIsDirty(true);
+                  navigateRoute('editor');
+                  showToast(
+                    `Đã chốt kỳ Tuần ${payload.week}/${payload.year} (${payload.departmentName}) và điền ${payload.table1Tasks.length} việc vào Bảng I, ${payload.table2Tasks.length} việc vào Bảng II!`,
+                    'success'
+                  );
+                }}
+              />
+            </Suspense>
+          </div>
+        ) : activeRoute === 'team-overview' && (getUserTier(currentUser) !== 'CHUYEN_VIEN' || String(currentUser?.role || '').toUpperCase() === 'ADMIN') ? (
+          <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+            <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Đang tải...</div>}>
+              <TeamOverviewWorkspace
+                currentUser={currentUser}
+                departments={departments}
+                onOpenTask={(taskId) => {
+                  setWorkflowOpenTaskId(taskId);
+                  navigateRoute('workflow');
+                }}
+              />
+            </Suspense>
+          </div>
+        ) : activeRoute === 'pending-approvals' ? (
+          <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+            <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Đang tải...</div>}>
+              <PendingApprovalsWorkspace
+                currentUser={currentUser}
+                departments={departments}
+                onPendingCountChange={setPendingWorkflowCount}
+                onOpenTask={(taskId) => {
+                  setWorkflowOpenTaskId(taskId);
+                  navigateRoute('workflow');
+                }}
+              />
+            </Suspense>
+          </div>
+        ) : activeRoute === 'planner' ? (
+          <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+            <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Đang tải bảng Kanban...</div>}>
+              <KanbanWorkspace
+                currentUser={currentUser}
+                departments={departments}
+                onOpenTask={(taskId) => {
+                  setWorkflowOpenTaskId(taskId);
+                  navigateRoute('workflow');
+                }}
+                onFillWeeklyReport={(payload) => {
+                  setMetadata((prev) => ({
+                    ...prev,
+                    tuan: payload.week,
+                    nam: payload.year,
+                    don_vi: payload.departmentName || prev.don_vi
+                  }));
+                  if (payload.table1Tasks.length > 0) {
+                    setTable1((prev) => {
+                      const existingTitles = new Set(prev.map((x) => x.noi_dung));
+                      const additions = payload.table1Tasks.filter((t) => !existingTitles.has(t.noi_dung));
+                      return [...prev, ...additions];
+                    });
+                  }
+                  if (payload.table2Tasks.length > 0) {
+                    setTable2((prev) => {
+                      const existingTitles = new Set(prev.map((x) => x.noi_dung));
+                      const additions = payload.table2Tasks.filter((t) => !existingTitles.has(t.noi_dung));
+                      return [...prev, ...additions];
+                    });
+                  }
+                  setHasLoadedData(true);
+                  setIsDirty(true);
+                  navigateRoute('editor');
+                  showToast(
+                    `Đã đồng bộ từ Kanban sang Báo cáo Tuần ${payload.week}/${payload.year} (${payload.table1Tasks.length} việc Bảng I, ${payload.table2Tasks.length} việc Bảng II)!`,
+                    'success'
+                  );
+                }}
               />
             </Suspense>
           </div>
@@ -1606,7 +1721,6 @@ export default function App() {
               canRedo={redoStack.length > 0}
               onUndo={handleUndo}
               onRedo={handleRedo}
-              onOpenAiAssistant={() => setIsAiDrawerOpen(true)}
             />
 
             {/* NỘI DUNG CHÍNH (Layout Grid Editor) */}
@@ -1709,7 +1823,6 @@ export default function App() {
                     approvalStatus={(metadata as any).approval_status}
                     rejectionReason={(metadata as any).rejection_reason}
                     onReopenReport={handleReopenCurrentReport}
-                    onOpenAiAssistant={() => setIsAiDrawerOpen(true)}
                     onOpenRecurringLibrary={() => setIsRecurringLibraryOpen(true)}
                     onOpenProofModal={(row) => setPendingMainProofTask(row)}
                     onOpenDetailModal={(row, mode) => {
@@ -1762,68 +1875,10 @@ export default function App() {
         onNavigate={handleSidebarNavigate}
         onSaveReport={activeRoute === 'editor' ? handleSaveReport : undefined}
         onExportWord={activeRoute === 'editor' ? handleGenerateWord : undefined}
-        onOpenAiAssistant={() => setIsAiDrawerOpen(true)}
         onOpenRecurringLibrary={() => setIsRecurringLibraryOpen(true)}
       />
 
       <Suspense fallback={null}>
-      {/* DRAWER TRỢ LÝ AI GEMINI */}
-      <AiAssistantDrawer
-        isOpen={isAiDrawerOpen}
-        onClose={() => setIsAiDrawerOpen(false)}
-        table1={table1}
-        table2={table2}
-        metadata={metadata}
-        onApplyPolishedTasks={(polishedMap) => {
-          setTable1((prev) =>
-            prev.map((row) => {
-              const p = polishedMap.get(String(row.id));
-              if (!p) return row;
-              return {
-                ...row,
-                noi_dung: p.noi_dung || row.noi_dung,
-                trien_khai: p.trien_khai ?? row.trien_khai,
-                san_pham: p.san_pham ?? row.san_pham,
-                isEdited: true
-              };
-            })
-          );
-        }}
-        onApplySummaryKhoKhan={(text) => {
-          setMetadata((prev) => ({ ...prev, kho_khan: text }));
-        }}
-        onAppendExtractedTasks={(items, targetTable) => {
-          if (targetTable === 1) {
-            const newRows: TaskTable1[] = items.map((it, idx) => ({
-              id: `t1_ai_${Date.now()}_${idx}`,
-              noi_dung: it.noi_dung || '',
-              nhom: it.nhom === 'Đột xuất' ? 'Đột xuất' : 'Thường xuyên',
-              thoi_gian: it.thoi_gian || 'Trong tuần',
-              trien_khai: it.trien_khai || '',
-              tien_do: it.tien_do || 'Đang thực hiện',
-              san_pham: it.san_pham || '',
-              team_code: reportType === 'CONSOLIDATED_OFFICE' ? (activeTeamCode === 'CDS' ? 'CDS' : 'VAN_THU') : undefined,
-              isEdited: true
-            }));
-            setTable1((prev) => [...prev, ...newRows]);
-            setHasLoadedData(true);
-            navigateRoute('editor');
-          } else {
-            const newRows: TaskTable2[] = items.map((it, idx) => ({
-              id: `t2_ai_${Date.now()}_${idx}`,
-              noi_dung: it.noi_dung || '',
-              nhom: it.nhom === 'Đột xuất' ? 'Đột xuất' : 'Thường xuyên',
-              thoi_gian_du_kien: it.thoi_gian || 'Trong tuần',
-              san_pham_du_kien: it.san_pham || '',
-              team_code: reportType === 'CONSOLIDATED_OFFICE' ? (activeTeamCode === 'CDS' ? 'CDS' : 'VAN_THU') : undefined,
-              isEdited: true
-            }));
-            setTable2((prev) => [...prev, ...newRows]);
-            setHasLoadedData(true);
-            navigateRoute('editor');
-          }
-        }}
-      />
 
       {/* DRAWER THƯ VIỆN NHIỆM VỤ LẶP LẠI (DB-BACKED) */}
       <RecurringLibraryDrawer

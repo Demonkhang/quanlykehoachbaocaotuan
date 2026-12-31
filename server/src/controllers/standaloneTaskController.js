@@ -1,5 +1,8 @@
 import { db } from '../db.js';
 import { logAudit } from '../services/auditService.js';
+import { isAiConfigured, analyzeIncomingDocWithAi } from '../services/aiService.js';
+import fs from 'fs';
+import path from 'path';
 
 async function generateUniqueTaskCode(year, offset = 0) {
   const row = await db.prepare('SELECT COUNT(*) as c FROM standalone_tasks').get();
@@ -907,8 +910,8 @@ export async function batchImportTasks(req, res) {
       return res.status(400).json({ success: false, error: 'Thiếu danh sách nhiệm vụ hoặc người tạo' });
     }
 
-    const creator = await db.prepare('SELECT id, role, position_level, username FROM accounts WHERE id = ?').get(created_by);
-    const isAllowed = creator && (creator.position_level === 'VAN_THU' || creator.role === 'VAN_THU' || creator.role === 'ADMIN' || creator.username === 'vanthu');
+    const creator = await db.prepare('SELECT id, role, position_level, username, department_id, team_id FROM accounts WHERE id = ?').get(created_by);
+    const isAllowed = creator && (creator.position_level === 'VAN_THU' || creator.role === 'VAN_THU' || creator.role === 'ADMIN' || creator.username === 'vanthu' || creator.department_id === 'dept_vt_lt' || creator.team_id === 'dept_vt_lt');
     if (!isAllowed) {
       return res.status(403).json({ success: false, error: 'Chỉ tài khoản có vai trò Văn thư hoặc Quản trị mới có quyền import dữ liệu từ Excel' });
     }
@@ -956,6 +959,145 @@ export async function batchImportTasks(req, res) {
   } catch (error) {
     console.error('Lỗi batchImportTasks standalone:', error);
     res.status(500).json({ success: false, error: error.message });
+  }
+}
+
+/**
+ * Đính kèm file Công văn đầu vào cho nhiệm vụ trong Kho
+ */
+export async function attachSourceDoc(req, res) {
+  try {
+    const { id } = req.params;
+    const { source_doc_url, source_doc_name } = req.body || {};
+
+    if (!id || !source_doc_url) {
+      return res.status(400).json({ success: false, error: 'Thiếu mã nhiệm vụ hoặc đường dẫn file công văn' });
+    }
+
+    const existing = await db.prepare('SELECT id FROM standalone_tasks WHERE id = ?').get(id);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Không tìm thấy nhiệm vụ' });
+    }
+
+    await db
+      .prepare('UPDATE standalone_tasks SET source_doc_url = ?, source_doc_name = ? WHERE id = ?')
+      .run(String(source_doc_url).trim(), String(source_doc_name || '').trim(), id);
+
+    const updated = await db.prepare('SELECT * FROM standalone_tasks WHERE id = ?').get(id);
+    await logAudit({
+      req,
+      action: 'ATTACH_SOURCE_DOC',
+      entityType: 'standalone_tasks',
+      entityId: id,
+      details: { source_doc_name: source_doc_name || source_doc_url }
+    });
+
+    return res.json({ success: true, task: updated, message: 'Đã đính kèm file công văn thành công' });
+  } catch (error) {
+    console.error('Lỗi attachSourceDoc:', error);
+    return res.status(500).json({ success: false, error: error.message });
+  }
+}
+
+/**
+ * Phân tích Công văn đính kèm bằng AI: kiểm tra liên quan MBS & đề xuất 1 trong 6 phòng chuyên môn
+ */
+export async function analyzeTaskWithAi(req, res) {
+  try {
+    const { id } = req.params;
+    const task = await db.prepare('SELECT * FROM standalone_tasks WHERE id = ?').get(id);
+    if (!task) {
+      return res.status(404).json({ success: false, error: 'Không tìm thấy nhiệm vụ' });
+    }
+
+    // Bắt buộc phải có file Công văn đính kèm trước khi chạy phân tích AI
+    const docUrl = String(task.source_doc_url || '').trim();
+    if (!docUrl) {
+      return res.status(400).json({
+        success: false,
+        code: 'MISSING_SOURCE_DOC',
+        error: 'Nhiệm vụ chưa có file Công văn đính kèm. Vui lòng tải lên file Công văn (PDF, Ảnh hoặc Word) để AI phân tích.'
+      });
+    }
+
+    let fileBuffer = null;
+    if (docUrl.startsWith('http://') || docUrl.startsWith('https://')) {
+      const resp = await fetch(docUrl);
+      if (!resp.ok) {
+        return res.status(400).json({
+          success: false,
+          code: 'MISSING_SOURCE_DOC',
+          error: 'Không thể tải file Công văn từ liên kết lưu trữ. Vui lòng đính kèm lại file.'
+        });
+      }
+      fileBuffer = Buffer.from(await resp.arrayBuffer());
+    } else {
+      const uploadsDir = path.resolve(process.cwd(), 'uploads');
+      const fileName = path.basename(docUrl.split('?')[0]);
+      const targetPath = path.resolve(uploadsDir, fileName);
+      if (!targetPath.startsWith(uploadsDir + path.sep) || !fs.existsSync(targetPath)) {
+        return res.status(400).json({
+          success: false,
+          code: 'MISSING_SOURCE_DOC',
+          error: 'Không tìm thấy file Công văn trên máy chủ. Vui lòng đính kèm lại file Công văn.'
+        });
+      }
+      fileBuffer = fs.readFileSync(targetPath);
+    }
+
+    if (!isAiConfigured()) {
+      return res.status(503).json({
+        success: false,
+        code: 'AI_NOT_CONFIGURED',
+        error: 'Tính năng AI chưa được kích hoạt. Quản trị viên cần cấu hình GEMINI_API_KEY trong tệp .env trên máy chủ.'
+      });
+    }
+
+    const analysis = await analyzeIncomingDocWithAi(
+      task,
+      fileBuffer,
+      task.source_doc_name || docUrl
+    );
+
+    const analyzedAt = new Date().toISOString();
+    await db
+      .prepare(
+        `UPDATE standalone_tasks
+         SET ai_analysis_json = ?,
+             ai_is_mbs_related = ?,
+             ai_suggested_dept = ?,
+             ai_analyzed_at = ?
+         WHERE id = ?`
+      )
+      .run(
+        JSON.stringify(analysis),
+        analysis.is_related_to_mbs ? 1 : 0,
+        analysis.suggested_department_code || 'NONE',
+        analyzedAt,
+        id
+      );
+
+    const updatedTask = await db.prepare('SELECT * FROM standalone_tasks WHERE id = ?').get(id);
+    await logAudit({
+      req,
+      action: 'AI_ANALYZE_INCOMING_DOC',
+      entityType: 'standalone_tasks',
+      entityId: id,
+      details: {
+        is_related_to_mbs: analysis.is_related_to_mbs,
+        suggested_department_code: analysis.suggested_department_code,
+        confidence_score: analysis.confidence_score
+      }
+    });
+
+    return res.json({
+      success: true,
+      analysis,
+      task: updatedTask
+    });
+  } catch (error) {
+    console.error('Lỗi analyzeTaskWithAi:', error);
+    return res.status(500).json({ success: false, error: error.message });
   }
 }
 

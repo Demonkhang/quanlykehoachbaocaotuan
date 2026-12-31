@@ -541,6 +541,34 @@ export async function completeStandaloneTaskApi(payload: { task_id: string; acco
   }
 }
 
+export async function attachStandaloneSourceDocApi(
+  taskId: string,
+  payload: { source_doc_url: string; source_doc_name: string }
+) {
+  try {
+    const res = await authFetch(`/api/standalone-tasks/${encodeURIComponent(taskId)}/source-doc`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message };
+  }
+}
+
+export async function analyzeStandaloneTaskAiApi(taskId: string) {
+  try {
+    const res = await authFetch(`/api/standalone-tasks/${encodeURIComponent(taskId)}/ai-analyze`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' }
+    });
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message };
+  }
+}
+
 export async function deleteStandaloneTaskApi(taskId: string) {
   try {
     const res = await authFetch(`/api/standalone-tasks/${taskId}`, { method: 'DELETE' });
@@ -1528,6 +1556,32 @@ export async function createAdminDepartment(deptData: any) {
   }
 }
 
+export async function updateAdminDepartment(id: string, deptData: { name: string; code: string }) {
+  try {
+    const res = await authFetch(`/api/admin/departments/${id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(deptData)
+    });
+    return await res.json();
+  } catch (err: any) {
+    console.error('Lỗi updateAdminDepartment:', err);
+    return { success: false, error: err.message };
+  }
+}
+
+export async function deleteAdminDepartment(id: string) {
+  try {
+    const res = await authFetch(`/api/admin/departments/${id}`, {
+      method: 'DELETE'
+    });
+    return await res.json();
+  } catch (err: any) {
+    console.error('Lỗi deleteAdminDepartment:', err);
+    return { success: false, error: err.message };
+  }
+}
+
 export async function fetchAdminRoles() {
   try {
     const res = await authFetch('/api/admin/roles');
@@ -1950,6 +2004,49 @@ export async function createWorkflowTaskApi(payload: any) {
   return await res.json();
 }
 
+export async function updateWorkflowTaskApi(taskId: string, payload: any) {
+  const res = await authFetch(`/api/workflow/tasks/${taskId}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  return await res.json();
+}
+
+export async function deleteWorkflowTaskApi(taskId: string) {
+  const res = await authFetch(`/api/workflow/tasks/${taskId}`, {
+    method: 'DELETE'
+  });
+  return await res.json();
+}
+
+export async function cloneWorkflowTaskApi(taskId: string, shift_next_week = false) {
+  const res = await authFetch(`/api/workflow/tasks/${taskId}/clone`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ shift_next_week })
+  });
+  return await res.json();
+}
+
+export async function batchCreateWorkflowTasksApi(payload: any) {
+  const res = await authFetch('/api/workflow/tasks/batch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  return await res.json();
+}
+
+export async function syncWorkflowTaskToReportApi(taskId: string, payload: { table_type: 1 | 2; week_number?: number; year?: number }) {
+  const res = await authFetch(`/api/workflow/tasks/${taskId}/sync-report`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  return await res.json();
+}
+
 export async function updateWorkflowTaskProgressApi(taskId: string, payload: any) {
   const res = await authFetch(`/api/workflow/tasks/${taskId}/progress`, {
     method: 'POST',
@@ -1977,12 +2074,17 @@ export async function preApproveWorkflowTaskApi(taskId: string, review_note?: st
   return await res.json();
 }
 
-export async function reviewWorkflowTaskApi(taskId: string, payload: { action: 'APPROVE' | 'RETURN'; score?: number; rating?: string; review_note?: string }) {
+export async function reviewWorkflowTaskApi(taskId: string, payload: { action: 'APPROVE' | 'RETURN'; score?: number; rating?: string; review_note?: string; actual_completed_at?: string }) {
   const res = await authFetch(`/api/workflow/tasks/${taskId}/review`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
   });
+  return await res.json();
+}
+
+export async function fetchMemberNotificationsApi(accountId: string) {
+  const res = await authFetch(`/api/workflow/members/${accountId}/notifications`);
   return await res.json();
 }
 
@@ -1995,13 +2097,18 @@ export async function reassignWorkflowTaskApi(taskId: string, payload: any) {
   return await res.json();
 }
 
-export async function fetchLeadershipDashboardApi() {
-  const res = await authFetch('/api/workflow/dashboard');
+export async function fetchLeadershipDashboardApi(filters?: Record<string, string>) {
+  const qs = filters ? new URLSearchParams(filters).toString() : '';
+  const res = await authFetch(`/api/workflow/dashboard${qs ? `?${qs}` : ''}`);
   return await res.json();
 }
 
-export async function createWeeklySnapshotApi() {
-  const res = await authFetch('/api/workflow/snapshot', { method: 'POST' });
+export async function createWeeklySnapshotApi(payload?: { department_id?: string; week_number?: number; year?: number }) {
+  const res = await authFetch('/api/workflow/snapshot', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload || {})
+  });
   return await res.json();
 }
 

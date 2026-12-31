@@ -38,7 +38,7 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
   const [autoSetDueDate, setAutoSetDueDate] = useState(true);
   const [structureErrorMsg, setStructureErrorMsg] = useState<string | null>(null);
 
-  if (!isOpen || !isUserVanThu(currentAccount)) return null;
+  if (!isOpen || (!isUserVanThu(currentAccount) && currentAccount?.role !== 'ADMIN')) return null;
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const selectedFile = e.target.files?.[0];
